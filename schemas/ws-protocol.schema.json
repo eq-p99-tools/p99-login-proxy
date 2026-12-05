@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/toald/roboToald/schemas/ws-protocol.schema.json",
+  "$id": "https://github.com/eq-p99-tools/p99-login-proxy/schemas/ws-protocol.schema.json",
   "title": "P99 SSO WebSocket Protocol",
-  "description": "Canonical message contract for the WebSocket channel between the P99 login proxy (client) and the roboToald SSO server. Each message is a JSON object discriminated by its `type`. Bulk payloads (account_tree, changes) are loosely typed so the server can evolve their internals without breaking clients; unknown extra fields are permitted everywhere for the same reason.",
+  "description": "Normative machine-readable wire contract for the WebSocket channel between the P99 login proxy (client) and an SSO backend (reference implementation: roboToald). Owned by and kept only in the p99-login-proxy repo. Each message is a JSON object discriminated by its `type`. Bulk payloads (account_tree, changes) are loosely typed so the server can evolve their internals without breaking clients; unknown extra fields are permitted everywhere for the same reason. For flows, crypto, RBAC, size caps, and implementer checklists see docs/backend-protocol.md in p99-login-proxy (additive guide; must not diverge from this schema).",
   "oneOf": [
     { "$ref": "#/$defs/full_state" },
     { "$ref": "#/$defs/delta" },
@@ -10,18 +10,22 @@
     { "$ref": "#/$defs/ping" },
     { "$ref": "#/$defs/pong" },
     { "$ref": "#/$defs/error" },
+    { "$ref": "#/$defs/show_modal" },
     { "$ref": "#/$defs/auth" },
     { "$ref": "#/$defs/login_auth" },
     { "$ref": "#/$defs/heartbeat" },
     { "$ref": "#/$defs/update_location" },
+    { "$ref": "#/$defs/update_inventory" },
+    { "$ref": "#/$defs/update_spellbook" },
     { "$ref": "#/$defs/fte" },
-    { "$ref": "#/$defs/mob_death" }
+    { "$ref": "#/$defs/mob_death" },
+    { "$ref": "#/$defs/faction_hits" }
   ],
   "$defs": {
     "full_state": {
       "type": "object",
-      "description": "Server -> client. Full snapshot of the accessible account tree.",
-      "required": ["type"],
+      "description": "Server -> client. Full snapshot of the accessible account tree. Working server and proxy always exchange account_tree, count, and dynamic tag lists.",
+      "required": ["type", "account_tree", "count", "dynamic_tag_zones", "dynamic_tag_classes"],
       "properties": {
         "type": { "const": "full_state" },
         "account_tree": { "type": "object" },
@@ -41,20 +45,34 @@
     },
     "login_auth_response": {
       "type": "object",
-      "description": "Server -> client. Result of a login_auth request. On success `real_user` and `encrypted_credentials` are present; on failure `error` (and `status`) are present.",
+      "description": "Server -> client. Result of a login_auth request, matched by the echoed `request_id`. On success `real_user` and `encrypted_credentials` (Base64 DES-CBC) are present, plus `notes` when the server-resolved account or any of its characters has login notes; on failure `error` (and `status`: 400, 401, 410 or 500) are present.",
       "required": ["type", "request_id"],
       "properties": {
         "type": { "const": "login_auth_response" },
         "request_id": { "type": "string" },
         "real_user": { "type": "string" },
         "encrypted_credentials": { "type": "string" },
+        "notes": { "$ref": "#/$defs/login_notes" },
         "error": { "type": "string" },
         "status": { "type": "integer" }
       }
     },
+    "login_notes": {
+      "type": "object",
+      "description": "Login notes for the account that login_auth resolved to (tags resolve server-side). Omitted when there are none. Plain text (at most 500 characters each in the reference server); clients must not interpret it as markup.",
+      "required": ["account", "characters"],
+      "properties": {
+        "account": { "type": ["string", "null"] },
+        "characters": {
+          "type": "object",
+          "description": "Character name -> notes, only for characters of the resolved account that have notes.",
+          "additionalProperties": { "type": "string" }
+        }
+      }
+    },
     "ping": {
       "type": "object",
-      "description": "Keepalive. Server -> client.",
+      "description": "Keepalive. Either direction (server typically sends; client may also send).",
       "required": ["type"],
       "properties": { "type": { "const": "ping" } }
     },
@@ -66,8 +84,8 @@
     },
     "error": {
       "type": "object",
-      "description": "Server -> client. Terminal error / auth rejection. The human-readable reason may arrive under `detail`, `message`, or `reason`.",
-      "required": ["type"],
+      "description": "Server -> client. Terminal error / auth rejection. Working server always sets `detail`; proxy UI reads `detail` only. `message` / `reason` are optional aliases.",
+      "required": ["type", "detail"],
       "properties": {
         "type": { "const": "error" },
         "detail": { "type": "string" },
@@ -75,9 +93,22 @@
         "reason": { "type": "string" }
       }
     },
+    "show_modal": {
+      "type": "object",
+      "description": "Server -> client. Generic popup, independent of any request. Plain text; clients must not interpret it as markup. Clients route it through the same popup handling as their built-in popups (login notes, rejected logins, connection errors). Older clients ignore it.",
+      "required": ["type", "title", "message"],
+      "properties": {
+        "type": { "const": "show_modal" },
+        "id": { "type": "string", "description": "Optional. A popup whose id matches one the client still has pending is dropped." },
+        "title": { "type": "string" },
+        "message": { "type": "string" },
+        "level": { "enum": ["info", "warning", "error"], "description": "Icon and styling. Default info; clients treat unknown values as info." },
+        "always_on_top": { "type": "boolean", "description": "Show in a separate window that stays above other windows until acknowledged, instead of a dialog in the proxy window. Default false." }
+      }
+    },
     "auth": {
       "type": "object",
-      "description": "Client -> server. First message after connect; authenticates the session.",
+      "description": "Client -> server. First message after connect; authenticates the session. `client_settings` carries `log_enabled` and, once checked, `rustle_present` (booleans) for guild policy checks.",
       "required": ["type", "access_key", "client_version"],
       "properties": {
         "type": { "const": "auth" },
@@ -107,15 +138,39 @@
     },
     "update_location": {
       "type": "object",
-      "description": "Client -> server. Character park/bind/level/item updates. All fields besides character_name are optional.",
+      "description": "Client -> server. Character park/bind/level/item updates. Locations are zone keys. All fields besides character_name are optional; `items` is a partial update of the item wire keys. Legacy clients may send `keys`; server merges with `items` (`items` wins on conflict).",
       "required": ["type", "character_name"],
       "properties": {
         "type": { "const": "update_location" },
         "character_name": { "type": "string" },
         "park_location": { "type": "string" },
         "bind_location": { "type": "string" },
-        "level": { "type": "integer" },
-        "items": { "type": "object" }
+        "level": {
+          "type": "number",
+          "description": "Character level. An integer or a fractional number. Clients show an integer with no decimal part and any other finite number to two decimal places."
+        },
+        "items": { "type": "object" },
+        "keys": { "type": "object" }
+      }
+    },
+    "update_inventory": {
+      "type": "object",
+      "description": "Client -> server. Raw EQ `<Char>-Inventory.txt` export (`/outputfile inventory`). The server parses tracked items from it and treats the result as a full snapshot of the tracked item columns. Blank text, text longer than 524288 bytes, or text with no `Name` column is ignored.",
+      "required": ["type", "character_name", "inventory"],
+      "properties": {
+        "type": { "const": "update_inventory" },
+        "character_name": { "type": "string" },
+        "inventory": { "type": "string" }
+      }
+    },
+    "update_spellbook": {
+      "type": "object",
+      "description": "Client -> server. Raw EQ `<Char>-Spellbook.txt` export (`/outputfile spellbook`): one `<level><TAB><spell name>` line per scribed spell, unsorted, no header (spaces are accepted in place of the tab). The server replaces the character's stored spellbook with it. Store only: spells never appear in full_state or delta. Blank text, text longer than 131072 bytes, any non-blank line that is not a level (1-255) and a name, a name longer than 255 characters, or more than 1000 distinct spells is ignored.",
+      "required": ["type", "character_name", "spellbook"],
+      "properties": {
+        "type": { "const": "update_spellbook" },
+        "character_name": { "type": "string" },
+        "spellbook": { "type": "string" }
       }
     },
     "fte": {
@@ -139,6 +194,29 @@
         "mob": { "type": "string" },
         "eq_log_time": { "type": "string" },
         "character_name": { "type": "string" }
+      }
+    },
+    "faction_hits": {
+      "type": "object",
+      "description": "Client -> server. Faction-standing lines one character logged within one EQ log second: `Your faction standing with <faction> got better|worse.` (`better` / `worse`) and `... could not possibly get any better|worse.` (`max` / `min`, the faction is capped). `faction` is the log text verbatim. Store only: never appears in full_state or delta. The server reads at most the first 50 hits and skips entries whose trimmed `faction` is empty or longer than 255 characters.",
+      "required": ["type", "character_name", "eq_log_time", "hits"],
+      "properties": {
+        "type": { "const": "faction_hits" },
+        "character_name": { "type": "string" },
+        "eq_log_time": { "type": "string" },
+        "hits": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 50,
+          "items": {
+            "type": "object",
+            "required": ["faction", "direction"],
+            "properties": {
+              "faction": { "type": "string", "minLength": 1 },
+              "direction": { "enum": ["better", "worse", "max", "min"] }
+            }
+          }
+        }
       }
     }
   }

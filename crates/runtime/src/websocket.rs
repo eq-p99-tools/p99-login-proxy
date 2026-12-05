@@ -6,7 +6,9 @@ use std::time::Duration;
 use base64::Engine;
 use futures_util::{SinkExt, StreamExt};
 use proxy_core::SsoCaBundleMode;
-use proxy_core::{log_reports_to_sso, sso_report_servers, AccountCache};
+use proxy_core::{log_reports_to_sso, sso_report_servers, AccountCache, FactionHit};
+
+use crate::events::{LoginNotes, ModalLevel, ServerModal};
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -36,6 +38,19 @@ pub struct LoginAuthResult {
     pub real_user: Option<String>,
     pub encrypted_credentials: Option<Vec<u8>>,
     pub error: Option<String>,
+    /// Notes for the server-resolved account; `None` when it has none.
+    pub notes: Option<LoginNotes>,
+}
+
+impl LoginAuthResult {
+    fn failed(error: impl Into<String>) -> Self {
+        Self {
+            real_user: None,
+            encrypted_credentials: None,
+            error: Some(error.into()),
+            notes: None,
+        }
+    }
 }
 
 type WsSender = futures_util::stream::SplitSink<
@@ -53,6 +68,10 @@ struct SsoClientInner {
     /// Last `update_location` payload sent per lowercased character name, used to
     /// suppress redundant sends (Python `ws_client._last_sent_location`).
     last_location: Mutex<HashMap<String, serde_json::Map<String, Value>>>,
+    /// Last inventory export text sent per lowercased character name.
+    last_inventory: Mutex<HashMap<String, String>>,
+    /// Last spellbook export text sent per lowercased character name.
+    last_spellbook: Mutex<HashMap<String, String>>,
 }
 
 /// Shared SSO WebSocket client used by the UDP proxy for ``login_auth``.
@@ -72,6 +91,8 @@ impl SsoClient {
                 cache: Arc::new(RwLock::new(AccountCache::default())),
                 write: Mutex::new(None),
                 last_location: Mutex::new(HashMap::new()),
+                last_inventory: Mutex::new(HashMap::new()),
+                last_spellbook: Mutex::new(HashMap::new()),
             }),
         }
     }
@@ -116,11 +137,7 @@ impl SsoClient {
 
     pub async fn request_login_auth(&self, username: &str) -> LoginAuthResult {
         if !self.is_connected() {
-            return LoginAuthResult {
-                real_user: None,
-                encrypted_credentials: None,
-                error: Some("WebSocket not connected".into()),
-            };
+            return LoginAuthResult::failed("WebSocket not connected");
         }
 
         let request_id = Uuid::new_v4().simple().to_string();
@@ -137,29 +154,17 @@ impl SsoClient {
         };
         if let Err(e) = self.send_json(&outbound).await {
             self.inner.pending.lock().await.remove(&request_id);
-            return LoginAuthResult {
-                real_user: None,
-                encrypted_credentials: None,
-                error: Some(format!("send failed: {e}")),
-            };
+            return LoginAuthResult::failed(format!("send failed: {e}"));
         }
 
         let timeout = Duration::from_secs(self.inner.config.timeout_secs.max(1));
         match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(result)) => result,
-            Ok(Err(_)) => LoginAuthResult {
-                real_user: None,
-                encrypted_credentials: None,
-                error: Some("login_auth channel closed".into()),
-            },
+            Ok(Err(_)) => LoginAuthResult::failed("login_auth channel closed"),
             Err(_) => {
                 warn!(username = %username, "login_auth request timed out");
                 self.inner.pending.lock().await.remove(&request_id);
-                LoginAuthResult {
-                    real_user: None,
-                    encrypted_credentials: None,
-                    error: Some("Login auth request timed out".into()),
-                }
+                LoginAuthResult::failed("Login auth request timed out")
             }
         }
     }
@@ -226,6 +231,57 @@ impl SsoClient {
         }
     }
 
+    /// Send a raw inventory export on `update_inventory`. The server parses
+    /// whatever it cares about, so the client sends the whole file and only
+    /// skips an identical resend.
+    pub async fn send_inventory_export(&self, character_name: &str, inventory: &str) {
+        let msg = WsOutbound::UpdateInventory {
+            character_name,
+            inventory,
+        };
+        self.send_export_once(&self.inner.last_inventory, character_name, inventory, &msg)
+            .await;
+    }
+
+    /// Send a raw spellbook export on `update_spellbook`, skipping an identical
+    /// resend. The server stores the parsed spell list.
+    pub async fn send_spellbook_export(&self, character_name: &str, spellbook: &str) {
+        let msg = WsOutbound::UpdateSpellbook {
+            character_name,
+            spellbook,
+        };
+        self.send_export_once(&self.inner.last_spellbook, character_name, spellbook, &msg)
+            .await;
+    }
+
+    /// Send `msg` unless `text` is empty or matches the last export of this kind
+    /// sent for the character on this connection.
+    async fn send_export_once(
+        &self,
+        last_sent: &Mutex<HashMap<String, String>>,
+        character_name: &str,
+        text: &str,
+        msg: &WsOutbound<'_>,
+    ) {
+        if !self.is_connected() || text.is_empty() {
+            return;
+        }
+
+        let key = character_name.to_lowercase();
+        if last_sent
+            .lock()
+            .await
+            .get(&key)
+            .is_some_and(|prev| prev == text)
+        {
+            return;
+        }
+
+        if self.send_json(msg).await.is_ok() {
+            last_sent.lock().await.insert(key, text.to_owned());
+        }
+    }
+
     pub async fn send_fte(&self, mob: &str, player: &str, character_name: &str, eq_log_time: &str) {
         if !self.is_connected() {
             return;
@@ -247,6 +303,23 @@ impl SsoClient {
             mob,
             eq_log_time,
             character_name,
+        };
+        let _ = self.send_json(&msg).await;
+    }
+
+    pub async fn send_faction_hits(
+        &self,
+        character_name: &str,
+        eq_log_time: &str,
+        hits: &[FactionHit],
+    ) {
+        if !self.is_connected() || hits.is_empty() {
+            return;
+        }
+        let msg = WsOutbound::FactionHits {
+            character_name,
+            eq_log_time,
+            hits,
         };
         let _ = self.send_json(&msg).await;
     }
@@ -300,8 +373,8 @@ fn merge_location_state(
 ///
 /// `#[serde(tag = "type", rename_all = "snake_case")]` produces the exact
 /// `{"type": "...", ...}` envelope the server dispatches on. Borrowed fields keep
-/// sends allocation-free. This is the client-owned half of the contract; the
-/// canonical schema lives in `roboToald/schemas/ws-protocol.schema.json`.
+/// sends allocation-free. The normative schema is `schemas/ws-protocol.schema.json`
+/// in this repo; `tests/ws_contract.rs` pins these variants to its fixtures.
 #[derive(Debug, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum WsOutbound<'a> {
@@ -328,6 +401,16 @@ pub enum WsOutbound<'a> {
         #[serde(skip_serializing_if = "Option::is_none")]
         items: Option<&'a serde_json::Map<String, Value>>,
     },
+    /// Raw `<Char>-Inventory.txt` contents; the server parses tracked items.
+    UpdateInventory {
+        character_name: &'a str,
+        inventory: &'a str,
+    },
+    /// Raw `<Char>-Spellbook.txt` contents; the server stores the spell list.
+    UpdateSpellbook {
+        character_name: &'a str,
+        spellbook: &'a str,
+    },
     Fte {
         mob: &'a str,
         player: &'a str,
@@ -339,6 +422,12 @@ pub enum WsOutbound<'a> {
         eq_log_time: &'a str,
         character_name: &'a str,
     },
+    /// Faction-standing lines one character logged within one log second.
+    FactionHits {
+        character_name: &'a str,
+        eq_log_time: &'a str,
+        hits: &'a [FactionHit],
+    },
     Pong,
 }
 
@@ -349,8 +438,8 @@ pub enum WsOutbound<'a> {
 /// (e.g. server-only additions), every optional field has `#[serde(default)]`,
 /// and unknown extra fields are ignored. The bulk `account_tree` / `changes`
 /// payloads stay as `Value` and flow into `AccountCache`; only the control-plane
-/// fields the client acts on are strongly typed. Canonical schema:
-/// `roboToald/schemas/ws-protocol.schema.json`.
+/// fields the client acts on are strongly typed. Normative schema:
+/// `schemas/ws-protocol.schema.json` in this repo.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum WsInbound {
@@ -374,6 +463,22 @@ pub enum WsInbound {
         encrypted_credentials: Option<String>,
         #[serde(default)]
         error: Option<String>,
+        #[serde(default, deserialize_with = "lenient_login_notes")]
+        notes: Option<LoginNotes>,
+    },
+    /// Generic popup. Every field is optional on the wire so a malformed or
+    /// newer message still shows something instead of being dropped.
+    ShowModal {
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        message: Option<String>,
+        #[serde(default)]
+        level: Option<String>,
+        #[serde(default)]
+        always_on_top: Option<bool>,
     },
     Ping,
     Pong,
@@ -437,10 +542,16 @@ impl WsHandle {
 #[derive(Debug, Clone)]
 pub enum WsStateEvent {
     Connecting,
-    Connected { account_count: usize },
+    Connected {
+        account_count: usize,
+    },
     Disconnected,
-    AuthFailed { reason: String },
+    AuthFailed {
+        reason: String,
+    },
     Parked,
+    /// A `show_modal` message to present to the user.
+    ShowModal(ServerModal),
 }
 
 fn build_ws_url(api_url: &str) -> String {
@@ -634,11 +745,7 @@ fn notify_state(tx: &Option<tokio::sync::mpsc::Sender<WsStateEvent>>, event: WsS
 async fn cancel_pending(client: &SsoClient) {
     let mut pending = client.inner.pending.lock().await;
     for (_, tx) in pending.drain() {
-        let _ = tx.send(LoginAuthResult {
-            real_user: None,
-            encrypted_credentials: None,
-            error: Some("WebSocket disconnected".into()),
-        });
+        let _ = tx.send(LoginAuthResult::failed("WebSocket disconnected"));
     }
 }
 
@@ -654,6 +761,8 @@ async fn teardown(
     client.inner.connected.store(false, Ordering::Relaxed);
     cancel_pending(client).await;
     client.inner.last_location.lock().await.clear();
+    client.inner.last_inventory.lock().await.clear();
+    client.inner.last_spellbook.lock().await.clear();
     if clear_cache {
         *client.cache().write().await = AccountCache::default();
     }
@@ -777,6 +886,7 @@ async fn handle_inbound(
             real_user,
             encrypted_credentials,
             error,
+            notes,
         } => {
             resolve_login_auth_response(
                 client,
@@ -784,8 +894,24 @@ async fn handle_inbound(
                 real_user,
                 encrypted_credentials,
                 error,
+                notes,
             )
             .await;
+        }
+        WsInbound::ShowModal {
+            id,
+            title,
+            message,
+            level,
+            always_on_top,
+        } => {
+            let modal = server_modal(id, title, message, level, always_on_top);
+            if let Some(modal) = modal {
+                info!(title = %modal.title, level = ?modal.level, "server popup");
+                notify_state(on_state, WsStateEvent::ShowModal(modal));
+            } else {
+                debug!(raw = %text, "ignoring empty show_modal");
+            }
         }
         WsInbound::Ping => {
             if let Ok(text) = serde_json::to_string(&WsOutbound::Pong) {
@@ -804,12 +930,47 @@ async fn handle_inbound(
     InboundOutcome::Continue
 }
 
+/// Normalize a `show_modal` message. `None` when it has neither a title nor a
+/// message, since there would be nothing to show.
+fn server_modal(
+    id: Option<String>,
+    title: Option<String>,
+    message: Option<String>,
+    level: Option<String>,
+    always_on_top: Option<bool>,
+) -> Option<ServerModal> {
+    let title = title.map(|t| t.trim().to_string()).unwrap_or_default();
+    let message = message.map(|m| m.trim().to_string()).unwrap_or_default();
+    if title.is_empty() && message.is_empty() {
+        return None;
+    }
+    let level = ModalLevel::from_wire(level.as_deref());
+    let title = if title.is_empty() {
+        match level {
+            ModalLevel::Info => "Message from SSO server",
+            ModalLevel::Warning => "Warning from SSO server",
+            ModalLevel::Error => "Error from SSO server",
+        }
+        .to_string()
+    } else {
+        title
+    };
+    Some(ServerModal {
+        id: id.filter(|i| !i.is_empty()),
+        title,
+        message,
+        level,
+        always_on_top: always_on_top.unwrap_or(false),
+    })
+}
+
 async fn resolve_login_auth_response(
     client: &SsoClient,
     request_id: String,
     real_user: Option<String>,
     encrypted_credentials: Option<String>,
     error: Option<String>,
+    notes: Option<LoginNotes>,
 ) {
     let tx = client.inner.pending.lock().await.remove(&request_id);
     let Some(tx) = tx else {
@@ -817,11 +978,7 @@ async fn resolve_login_auth_response(
     };
 
     let result = if let Some(error) = error {
-        LoginAuthResult {
-            real_user: None,
-            encrypted_credentials: None,
-            error: Some(error),
-        }
+        LoginAuthResult::failed(error)
     } else {
         let encrypted = encrypted_credentials
             .filter(|b64| !b64.is_empty())
@@ -830,14 +987,66 @@ async fn resolve_login_auth_response(
             real_user,
             encrypted_credentials: encrypted,
             error: None,
+            notes: notes.filter(|n| !n.is_empty()),
         }
     };
     let _ = tx.send(result);
 }
 
+/// Decode `login_auth_response.notes`, treating a malformed value as absent so a
+/// bad notes payload can never fail the login it rides on.
+fn lenient_login_notes<'de, D>(deserializer: D) -> Result<Option<LoginNotes>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<Value>::deserialize(deserializer)?;
+    Ok(
+        value.and_then(|v| match serde_json::from_value::<LoginNotes>(v) {
+            Ok(notes) => Some(notes),
+            Err(e) => {
+                warn!("ignoring malformed login_auth_response.notes: {e}");
+                None
+            }
+        }),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn server_modal_normalizes_level_title_and_placement() {
+        let modal = server_modal(
+            Some(String::new()),
+            None,
+            Some(" Restarting soon ".into()),
+            Some("shout".into()),
+            None,
+        )
+        .expect("modal");
+        assert_eq!(modal.level, ModalLevel::Info);
+        assert_eq!(modal.title, "Message from SSO server");
+        assert_eq!(modal.message, "Restarting soon");
+        assert!(!modal.always_on_top);
+        assert_eq!(modal.id, None);
+
+        let modal = server_modal(
+            None,
+            Some("Down".into()),
+            None,
+            Some("error".into()),
+            Some(true),
+        )
+        .expect("modal");
+        assert_eq!(modal.level, ModalLevel::Error);
+        assert!(modal.always_on_top);
+    }
+
+    #[test]
+    fn server_modal_without_title_or_message_is_dropped() {
+        assert!(server_modal(None, Some("  ".into()), None, None, Some(true)).is_none());
+    }
     use secrecy::SecretString;
     use serde_json::json;
     use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
@@ -1008,6 +1217,73 @@ mod tests {
             timeout_secs: 5,
             client_settings: json!({}),
         }
+    }
+
+    async fn resolve(raw: Value) -> LoginAuthResult {
+        let client = SsoClient::new(test_client_config(), SecretString::from("token"));
+        let (tx, rx) = oneshot::channel();
+        client.inner.pending.lock().await.insert("req-1".into(), tx);
+        let WsInbound::LoginAuthResponse {
+            request_id,
+            real_user,
+            encrypted_credentials,
+            error,
+            notes,
+        } = serde_json::from_value(raw).expect("login_auth_response")
+        else {
+            panic!("expected LoginAuthResponse");
+        };
+        resolve_login_auth_response(
+            &client,
+            request_id,
+            real_user,
+            encrypted_credentials,
+            error,
+            notes,
+        )
+        .await;
+        rx.await.expect("result")
+    }
+
+    #[tokio::test]
+    async fn login_auth_response_carries_notes() {
+        let result = resolve(json!({
+            "type": "login_auth_response",
+            "request_id": "req-1",
+            "real_user": "realbot01",
+            "encrypted_credentials": "AQID",
+            "notes": { "account": "Shared bot", "characters": { "Zzzz": "Kael factioned" } }
+        }))
+        .await;
+        assert_eq!(result.real_user.as_deref(), Some("realbot01"));
+        let notes = result.notes.expect("notes");
+        assert_eq!(notes.account.as_deref(), Some("Shared bot"));
+        assert_eq!(notes.characters["Zzzz"], "Kael factioned");
+    }
+
+    #[tokio::test]
+    async fn malformed_or_empty_notes_do_not_fail_login() {
+        let malformed = resolve(json!({
+            "type": "login_auth_response",
+            "request_id": "req-1",
+            "real_user": "realbot01",
+            "encrypted_credentials": "AQID",
+            "notes": "not an object"
+        }))
+        .await;
+        assert!(malformed.error.is_none());
+        assert_eq!(malformed.encrypted_credentials, Some(vec![1, 2, 3]));
+        assert!(malformed.notes.is_none());
+
+        let empty = resolve(json!({
+            "type": "login_auth_response",
+            "request_id": "req-1",
+            "real_user": "realbot01",
+            "encrypted_credentials": "AQID",
+            "notes": { "account": null, "characters": {} }
+        }))
+        .await;
+        assert!(empty.notes.is_none());
     }
 
     #[tokio::test]

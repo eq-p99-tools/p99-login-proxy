@@ -1,13 +1,14 @@
 //! Contract tests pinning the typed WS enums to the shared fixtures.
 //!
-//! The fixtures under `schemas/fixtures/` are vendored from the canonical
-//! copies in `roboToald/schemas/` (the server owns the contract). These tests
-//! assert that every inbound fixture deserializes into the expected
-//! `WsInbound` variant and every `WsOutbound` value serializes to the matching
-//! outbound fixture, so a server-side shape change trips CI here.
+//! `schemas/ws-protocol.schema.json` and `schemas/fixtures/` in this repo are
+//! the normative wire contract, kept only here (backends such as roboToald load
+//! them from a checkout of this repo in their own tests). These tests assert that every inbound fixture deserializes into the
+//! expected `WsInbound` variant and every `WsOutbound` value serializes to the
+//! matching outbound fixture, so a shape change on either side trips CI here.
 
 use std::path::{Path, PathBuf};
 
+use proxy_core::{FactionDirection, FactionHit};
 use runtime::websocket::{WsInbound, WsOutbound};
 use serde_json::{json, Value};
 
@@ -59,7 +60,7 @@ fn fixture_paths() -> Vec<PathBuf> {
     paths
 }
 
-fn vendored_schema() -> Value {
+fn contract_schema() -> Value {
     read_value(&schemas_dir().join("ws-protocol.schema.json"))
 }
 
@@ -126,11 +127,34 @@ fn login_auth_response_ok_fixture_deserializes() {
             real_user,
             encrypted_credentials,
             error,
+            notes,
         } => {
             assert!(!request_id.is_empty());
             assert_eq!(real_user.as_deref(), Some("realbot01"));
             assert!(encrypted_credentials.is_some());
             assert!(error.is_none());
+            assert!(notes.is_none());
+        }
+        other => panic!("expected LoginAuthResponse, got {other:?}"),
+    }
+}
+
+#[test]
+fn login_auth_response_notes_fixture_deserializes() {
+    match parse_inbound("inbound/login_auth_response_ok_notes.json") {
+        WsInbound::LoginAuthResponse {
+            real_user, notes, ..
+        } => {
+            assert_eq!(real_user.as_deref(), Some("realbot01"));
+            let notes = notes.expect("notes");
+            assert_eq!(
+                notes.account.as_deref(),
+                Some("Shared with the raid team; log out after use.")
+            );
+            assert_eq!(
+                notes.characters.get("Zzzz").map(String::as_str),
+                Some("Kael factioned")
+            );
         }
         other => panic!("expected LoginAuthResponse, got {other:?}"),
     }
@@ -145,10 +169,45 @@ fn login_auth_response_err_fixture_deserializes() {
             real_user, error, ..
         } => {
             assert!(real_user.is_none());
-            assert_eq!(error.as_deref(), Some("No access to that account"));
+            assert_eq!(error.as_deref(), Some("Authentication failed"));
         }
         other => panic!("expected LoginAuthResponse, got {other:?}"),
     }
+}
+
+#[test]
+fn show_modal_fixture_deserializes() {
+    match parse_inbound("inbound/show_modal.json") {
+        WsInbound::ShowModal {
+            id,
+            title,
+            message,
+            level,
+            always_on_top,
+        } => {
+            assert_eq!(id.as_deref(), Some("maintenance-2026-11-22"));
+            assert_eq!(title.as_deref(), Some("Server maintenance"));
+            assert!(message.is_some_and(|m| m.contains("9pm")));
+            assert_eq!(level.as_deref(), Some("warning"));
+            assert_eq!(always_on_top, Some(true));
+        }
+        other => panic!("expected ShowModal, got {other:?}"),
+    }
+}
+
+#[test]
+fn show_modal_tolerates_missing_and_unknown_fields() {
+    let minimal: WsInbound =
+        serde_json::from_str(r#"{"type":"show_modal","message":"hi","level":"shout","x":1}"#)
+            .unwrap();
+    assert!(matches!(
+        minimal,
+        WsInbound::ShowModal {
+            title: None,
+            always_on_top: None,
+            ..
+        }
+    ));
 }
 
 #[test]
@@ -194,6 +253,21 @@ fn tolerates_error_aliases() {
     }
 }
 
+fn sample_faction_hits() -> Vec<FactionHit> {
+    [
+        ("Coldain", FactionDirection::Better),
+        ("Kromrif", FactionDirection::Worse),
+        ("Claws of Veeshan", FactionDirection::Max),
+        ("Kael Drakkel", FactionDirection::Min),
+    ]
+    .into_iter()
+    .map(|(faction, direction)| FactionHit {
+        faction: faction.into(),
+        direction,
+    })
+    .collect()
+}
+
 fn assert_outbound_matches(msg: &WsOutbound, rel: &str) {
     let (_, expected) = load(rel);
     let actual = serde_json::to_value(msg).unwrap();
@@ -202,7 +276,7 @@ fn assert_outbound_matches(msg: &WsOutbound, rel: &str) {
 
 #[test]
 fn outbound_values_match_fixtures() {
-    let settings = json!({ "auto_add_local_characters": true });
+    let settings = json!({ "log_enabled": true, "rustle_present": false });
     assert_outbound_matches(
         &WsOutbound::Auth {
             access_key: "AccessKeyExample1234",
@@ -231,12 +305,28 @@ fn outbound_values_match_fixtures() {
     assert_outbound_matches(
         &WsOutbound::UpdateLocation {
             character_name: "Zzzz",
-            park_location: Some("Plane of Knowledge"),
-            bind_location: Some("Toxxulia Forest"),
+            park_location: Some("veeshan"),
+            bind_location: Some("tox"),
             level: Some(60),
             items: items.as_object(),
         },
         "outbound/update_location.json",
+    );
+
+    assert_outbound_matches(
+        &WsOutbound::UpdateInventory {
+            character_name: "Zzzz",
+            inventory: "Location\tName\tID\tCount\tSlots\nPrimary\tTrakanon Idol\t1\t1\t5\n",
+        },
+        "outbound/update_inventory.json",
+    );
+
+    assert_outbound_matches(
+        &WsOutbound::UpdateSpellbook {
+            character_name: "Zzzz",
+            spellbook: "44\tShock of Swords\n4\tGate\n12\tBind Affinity\n",
+        },
+        "outbound/update_spellbook.json",
     );
 
     assert_outbound_matches(
@@ -256,6 +346,15 @@ fn outbound_values_match_fixtures() {
             character_name: "Zzzz",
         },
         "outbound/mob_death.json",
+    );
+
+    assert_outbound_matches(
+        &WsOutbound::FactionHits {
+            character_name: "Zzzz",
+            eq_log_time: "Sat Nov 21 09:55:01 2026",
+            hits: &sample_faction_hits(),
+        },
+        "outbound/faction_hits.json",
     );
 
     assert_outbound_matches(&WsOutbound::Pong, "outbound/pong.json");
@@ -280,9 +379,34 @@ fn update_location_omits_absent_optionals() {
 }
 
 #[test]
-fn all_fixtures_validate_against_vendored_schema() {
-    let schema = vendored_schema();
-    let validator = jsonschema::validator_for(&schema).expect("compile vendored schema");
+fn update_location_level_accepts_integer_and_fraction() {
+    let schema = contract_schema();
+    let validator = jsonschema::validator_for(&schema).expect("compile contract schema");
+    for level in [json!(60), json!(60.5)] {
+        let msg = json!({
+            "type": "update_location",
+            "character_name": "Zzzz",
+            "level": level,
+        });
+        if let Err(err) = validator.validate(&msg) {
+            panic!("level {level} failed schema validation: {err}");
+        }
+    }
+    let rejected = json!({
+        "type": "update_location",
+        "character_name": "Zzzz",
+        "level": "60",
+    });
+    assert!(
+        validator.validate(&rejected).is_err(),
+        "a string level must stay invalid"
+    );
+}
+
+#[test]
+fn all_fixtures_validate_against_schema() {
+    let schema = contract_schema();
+    let validator = jsonschema::validator_for(&schema).expect("compile contract schema");
     for path in fixture_paths() {
         let value = read_value(&path);
         if let Err(err) = validator.validate(&value) {
@@ -293,10 +417,10 @@ fn all_fixtures_validate_against_vendored_schema() {
 
 #[test]
 fn serialized_outbound_validates_against_schema() {
-    let schema = vendored_schema();
-    let validator = jsonschema::validator_for(&schema).expect("compile vendored schema");
+    let schema = contract_schema();
+    let validator = jsonschema::validator_for(&schema).expect("compile contract schema");
 
-    let settings = json!({ "auto_add_local_characters": true });
+    let settings = json!({ "log_enabled": true, "rustle_present": false });
     let items = json!({ "seb": true, "vp": false });
     let messages = [
         serde_json::to_value(WsOutbound::Auth {
@@ -316,18 +440,20 @@ fn serialized_outbound_validates_against_schema() {
         .unwrap(),
         serde_json::to_value(WsOutbound::UpdateLocation {
             character_name: "Zzzz",
-            park_location: Some("Plane of Knowledge"),
-            bind_location: Some("Toxxulia Forest"),
+            park_location: Some("veeshan"),
+            bind_location: Some("tox"),
             level: Some(60),
             items: items.as_object(),
         })
         .unwrap(),
-        serde_json::to_value(WsOutbound::UpdateLocation {
+        serde_json::to_value(WsOutbound::UpdateInventory {
             character_name: "Zzzz",
-            park_location: None,
-            bind_location: None,
-            level: None,
-            items: None,
+            inventory: "Location\tName\tID\tCount\tSlots\nPrimary\tPearl\t1\t4\t5\n",
+        })
+        .unwrap(),
+        serde_json::to_value(WsOutbound::UpdateSpellbook {
+            character_name: "Zzzz",
+            spellbook: include_str!("../../proxy-core/tests/data/p99-spellbook-sample.txt"),
         })
         .unwrap(),
         serde_json::to_value(WsOutbound::Fte {
@@ -343,6 +469,12 @@ fn serialized_outbound_validates_against_schema() {
             character_name: "Zzzz",
         })
         .unwrap(),
+        serde_json::to_value(WsOutbound::FactionHits {
+            character_name: "Zzzz",
+            eq_log_time: "Sat Nov 21 09:55:01 2026",
+            hits: &sample_faction_hits(),
+        })
+        .unwrap(),
         serde_json::to_value(WsOutbound::Pong).unwrap(),
     ];
 
@@ -350,50 +482,5 @@ fn serialized_outbound_validates_against_schema() {
         if let Err(err) = validator.validate(msg) {
             panic!("serialized outbound {msg} failed schema validation: {err}");
         }
-    }
-}
-
-/// Cross-repo drift guard: when the sibling `roboToald` repo is checked out
-/// alongside this one, the vendored schema and fixtures must be byte-identical
-/// to the canonical copies the server owns. Skipped (not failed) when the
-/// sibling repo is absent, so CI that clones only this repo stays green.
-#[test]
-fn vendored_copies_match_canonical_when_sibling_present() {
-    let canonical_root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..")
-        .join("..")
-        .join("roboToald")
-        .join("schemas");
-    if !canonical_root.exists() {
-        eprintln!(
-            "roboToald sibling repo not found at {}; skipping drift check",
-            canonical_root.display()
-        );
-        return;
-    }
-
-    let vendored_schema = std::fs::read(schemas_dir().join("ws-protocol.schema.json")).unwrap();
-    let canonical_schema = std::fs::read(canonical_root.join("ws-protocol.schema.json")).unwrap();
-    assert_eq!(
-        vendored_schema, canonical_schema,
-        "vendored ws-protocol.schema.json drifted from canonical roboToald copy; re-vendor it"
-    );
-
-    let base = fixtures_dir();
-    for path in fixture_paths() {
-        let rel = path.strip_prefix(&base).unwrap();
-        let canonical = canonical_root.join("fixtures").join(rel);
-        assert!(
-            canonical.exists(),
-            "canonical fixture missing: {}",
-            canonical.display()
-        );
-        assert_eq!(
-            std::fs::read(&path).unwrap(),
-            std::fs::read(&canonical).unwrap(),
-            "fixture {} drifted from canonical copy; re-vendor it",
-            rel.display()
-        );
     }
 }

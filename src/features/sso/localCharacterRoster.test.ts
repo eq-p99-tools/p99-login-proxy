@@ -52,6 +52,19 @@ describe("flattenLocalCharacters", () => {
     expect(alice.st).toBe(KEY_COLUMN_YES);
     expect(alice.class).toBe("Cleric");
     expect(alice.level).toBe("60");
+    const [fractional] = flattenLocalCharacters([
+      {
+        name: "Frac",
+        account_alias: "main",
+        server: "",
+        class: "Wizard",
+        level: 60.5,
+        bind: null,
+        park: null,
+        items: {},
+      },
+    ]);
+    expect(fractional.level).toBe("60.50");
     expect(alice.park.toLowerCase()).toContain("ro");
     expect(alice.ch).toBe(TIER_EMOJI_LOTS);
   });

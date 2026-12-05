@@ -37,6 +37,33 @@ Regenerate protocol oracle fixtures:
 
 Linux can launch `wine eqgame.exe patchme` when Wine is on `PATH`.
 
+## Login notes and popups
+
+SSO accounts and characters can carry notes (for example "kael factioned"). When an
+SSO login resolves to an account with notes, the proxy logs you in as usual (the login
+is never held) and shows them in a popup window that stays on top of other windows
+until you click **Acknowledge** or close it. It appears on every login to that account,
+lists the account note and that account's character notes, and marks the character
+whose name you typed. Notes are plain text and visible to everyone with access to the
+account; edit them in Discord (`/sso_owner ... notes_set`) or the SSO dashboard.
+
+The SSO server can also send its own popups (info, warning or error) with a
+`show_modal` message, either in that topmost window or as a dialog in the proxy window.
+Built-in popups such as a rejected login or a connection error use the same dialogs.
+
+The topmost window cannot appear over EverQuest running in **exclusive fullscreen**. Run EQ in
+windowed mode (`WindowedMode=TRUE` in `eqclient.ini`) to see it, or alt-tab after
+logging in. On Linux the always-on-top behavior depends on the window manager.
+
+## Inventory and spellbook uploads
+
+When you run `/outputfile inventory` or `/outputfile spellbook` in game, EQ writes
+`<Char>-Inventory.txt` or `<Char>-Spellbook.txt` to the EQ folder. For SSO characters
+the proxy sends the whole file to the SSO server each time it changes (always on). The
+server tracks keys and items from the inventory and stores the spell list from the
+spellbook. Files saved under a custom name are ignored. Inventory files for local-only
+characters update `local_characters.csv` instead; their spellbooks are not used.
+
 ## Portable configuration
 
 `proxyconfig.ini`, `local_accounts.csv`, `local_characters.csv`, and `proxy.log` live
@@ -47,3 +74,16 @@ key and IV default to eight zero bytes, matching the game protocol.
 ## Migration
 
 See [docs/parity.md](docs/parity.md) for intentional deviations from the Python app.
+
+## SSO backend protocol
+
+This repo owns the wire contract between the proxy and an SSO backend:
+
+- [`schemas/ws-protocol.schema.json`](schemas/ws-protocol.schema.json) and
+  [`schemas/fixtures/`](schemas/fixtures/): the normative WebSocket message schema
+  (see [`schemas/README.md`](schemas/README.md)).
+- [`docs/backend-protocol.md`](docs/backend-protocol.md): the guide for implementing a
+  compatible backend (flows, credential crypto, access control, size caps, checklists).
+
+[roboToald](https://github.com/eq-p99-tools/roboToald) is the reference backend. It keeps no
+copy of the schema; its tests load it from a checkout of this repo.

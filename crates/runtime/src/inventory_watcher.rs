@@ -1,15 +1,19 @@
+//! Watches EQ install roots for `/outputfile` exports: `<Char>-Inventory.txt`
+//! and `<Char>-Spellbook.txt`. One `notify` watcher serves both.
+
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 use proxy_core::{
-    character_name_from_inventory_path, inventory_items_json, is_inventory_file,
-    parse_inventory_file,
+    character_name_from_inventory_path, character_name_from_spellbook_path,
+    inventory_export_to_send, inventory_items_json, is_inventory_file, parse_inventory_file,
+    spellbook_export_to_send,
 };
 use serde_json::Value;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
-use tracing::info;
+use tracing::{info, warn};
 
 use crate::events::AppEvent;
 use crate::watchers::WatcherHandle;
@@ -65,14 +69,15 @@ async fn run_inventory_loop(
             _ = cancel.cancelled() => break,
             ev = events.recv() => {
                 let Some(path) = ev else { break };
-                handle_inventory_event(
-                    &path,
-                    &eq_roots,
-                    sso.as_ref(),
-                    &local_character_names,
-                    &event_tx,
-                )
-                .await;
+                if !path_starts_under_roots(&path, &eq_roots) {
+                    continue;
+                }
+                if is_inventory_file(&path) {
+                    handle_inventory_event(&path, sso.as_ref(), &local_character_names, &event_tx)
+                        .await;
+                } else if let Some(character) = character_name_from_spellbook_path(&path) {
+                    handle_spellbook_event(&path, character, sso.as_ref()).await;
+                }
             }
         }
     }
@@ -99,17 +104,10 @@ fn character_is_tracked(
 
 async fn handle_inventory_event(
     path: &Path,
-    eq_roots: &[PathBuf],
     sso: Option<&SsoClient>,
     local_character_names: &Arc<RwLock<HashSet<String>>>,
     event_tx: &mpsc::Sender<AppEvent>,
 ) {
-    if !is_inventory_file(path) {
-        return;
-    }
-    if !path_starts_under_roots(path, eq_roots) {
-        return;
-    }
     let Some(character) = character_name_from_inventory_path(path) else {
         return;
     };
@@ -119,20 +117,32 @@ async fn handle_inventory_event(
         return;
     }
 
-    let flags = parse_inventory_file(path);
-    let items = inventory_items_json(&flags);
     info!(%character, "inventory update");
 
     if in_sso {
         if let Some(client) = sso {
-            client
-                .send_update_location(&character, None, None, None, Some(items.clone()))
-                .await;
+            match std::fs::read_to_string(path) {
+                Ok(text) => {
+                    if let Some(export) = inventory_export_to_send(&text) {
+                        client.send_inventory_export(&character, export).await;
+                    } else {
+                        warn!(%character, path = %path.display(), "inventory export skipped");
+                    }
+                }
+                Err(err) => {
+                    warn!(
+                        %character,
+                        path = %path.display(),
+                        "failed to read inventory export: {err}"
+                    );
+                }
+            }
         }
     }
     if in_local {
-        let items_map: HashMap<String, Value> =
-            items.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        let flags = parse_inventory_file(path);
+        let items = inventory_items_json(&flags);
+        let items_map: HashMap<String, Value> = items.into_iter().collect();
         let _ = event_tx
             .send(AppEvent::LocalCharacterUpdate {
                 name: character,
@@ -143,6 +153,40 @@ async fn handle_inventory_event(
                 items: Some(items_map),
             })
             .await;
+    }
+}
+
+/// Spellbooks go to the SSO server only; local-only characters keep nothing.
+async fn handle_spellbook_event(path: &Path, character: String, sso: Option<&SsoClient>) {
+    let Some(client) = sso else {
+        return;
+    };
+    let in_sso = client
+        .cache()
+        .try_read()
+        .ok()
+        .is_some_and(|g| g.characters_cached.contains(&character.to_lowercase()));
+    if !in_sso {
+        return;
+    }
+
+    info!(%character, "spellbook update");
+
+    match std::fs::read_to_string(path) {
+        Ok(text) => {
+            if let Some(export) = spellbook_export_to_send(&text) {
+                client.send_spellbook_export(&character, export).await;
+            } else {
+                warn!(%character, path = %path.display(), "spellbook export skipped");
+            }
+        }
+        Err(err) => {
+            warn!(
+                %character,
+                path = %path.display(),
+                "failed to read spellbook export: {err}"
+            );
+        }
     }
 }
 

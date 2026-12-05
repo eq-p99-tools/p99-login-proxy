@@ -17,6 +17,7 @@ pub mod net_util;
 pub mod proxy_mode;
 pub mod proxyconfig_ini;
 pub mod release;
+pub mod spellbook_export;
 pub mod zone_translate;
 
 pub use accounts_cache::AccountCache;
@@ -36,16 +37,16 @@ pub use eq_config::{
 };
 pub use eqhost::EqHostWriter;
 pub use inventory_parser::{
-    character_name_from_inventory_path, inventory_items_json, is_inventory_file,
-    parse_inventory_file,
+    character_name_from_inventory_path, inventory_export_to_send, inventory_items_json,
+    is_inventory_file, parse_inventory_file,
 };
 pub use local_data::{
     load_local_accounts, load_local_characters, load_local_data, save_local_accounts,
     save_local_characters, try_load_local_data, LocalDataBundle, LocalDataError,
 };
 pub use logs::{
-    character_from_log_path, is_raid_target, log_reports_to_sso, server_from_log_path, LogEvent,
-    LogEventKind, LogPatterns, DEFAULT_SSO_REPORT_SERVERS,
+    character_from_log_path, is_raid_target, log_reports_to_sso, server_from_log_path,
+    FactionDirection, FactionHit, LogEvent, LogEventKind, LogPatterns, DEFAULT_SSO_REPORT_SERVERS,
 };
 pub use model::*;
 pub use net_util::split_host_port;
@@ -55,5 +56,8 @@ pub use release::{
     expected_linux_appimage_asset_name, expected_portable_exe_name,
     expected_windows_zip_asset_name, parse_v2_release_tag, release_tag_is_prerelease,
     validate_update_zip, ReleaseTagError,
+};
+pub use spellbook_export::{
+    character_name_from_spellbook_path, is_spellbook_file, spellbook_export_to_send,
 };
 pub use zone_translate::zone_to_zonekey;

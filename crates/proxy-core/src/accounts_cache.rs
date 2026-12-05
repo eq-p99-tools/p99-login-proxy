@@ -199,7 +199,7 @@ pub fn apply_changes_to_tree(tree: &mut Value, changes: &Value) {
                             entry_obj.insert("characters".to_string(), Value::Object(chars));
                         }
 
-                        for scalar in ["last_login", "last_login_by", "active_character"] {
+                        for scalar in ["last_login", "last_login_by", "active_character", "notes"] {
                             if let Some(v) = fields.get(scalar) {
                                 entry_obj.insert(scalar.to_string(), v.clone());
                             }
@@ -300,12 +300,111 @@ mod tests {
     }
 
     #[test]
+    fn delta_applies_account_notes_and_character_notes() {
+        let mut tree = json!({
+            "main": {
+                "aliases": [],
+                "tags": [],
+                "characters": { "Zzzz": { "class": "Cleric", "notes": null } },
+                "notes": null
+            }
+        });
+        apply_delta_to_tree(
+            &mut tree,
+            &json!({
+                "changes": [{
+                    "action": "update",
+                    "entity": "account",
+                    "account": "main",
+                    "fields": {
+                        "notes": "Kael factioned",
+                        "characters": {
+                            "update": { "Zzzz": { "class": "Cleric", "notes": "Bound in Kael" } }
+                        }
+                    }
+                }]
+            }),
+        );
+        assert_eq!(tree["main"]["notes"], json!("Kael factioned"));
+        assert_eq!(
+            tree["main"]["characters"]["Zzzz"]["notes"],
+            json!("Bound in Kael")
+        );
+
+        apply_delta_to_tree(
+            &mut tree,
+            &json!({
+                "changes": [{
+                    "action": "update",
+                    "entity": "account",
+                    "account": "main",
+                    "fields": { "notes": null }
+                }]
+            }),
+        );
+        assert_eq!(tree["main"]["notes"], Value::Null);
+    }
+
+    #[test]
     fn dynamic_tag_names_concatenate_zone_and_class() {
         let tags = build_dynamic_tag_names(
             &["kael".into(), "seb".into()],
             &["cleric".into(), "wiz".into()],
         );
         assert_eq!(tags, vec!["kaelcleric", "kaelwiz", "sebcleric", "sebwiz"]);
+    }
+
+    #[test]
+    fn full_state_and_delta_keep_integer_and_fractional_levels() {
+        let msg = json!({
+            "account_tree": {
+                "main": {
+                    "characters": {
+                        "Int": { "level": 60 },
+                        "Frac": { "level": 60.5 }
+                    }
+                }
+            }
+        });
+        let mut cache = AccountCache::from_full_state(&msg);
+        assert_eq!(
+            serde_json::to_string(&cache.account_tree["main"]["characters"]["Int"]["level"])
+                .unwrap(),
+            "60"
+        );
+        assert_eq!(
+            serde_json::to_string(&cache.account_tree["main"]["characters"]["Frac"]["level"])
+                .unwrap(),
+            "60.5"
+        );
+
+        cache.apply_delta(&json!({
+            "changes": [{
+                "action": "update",
+                "account": "main",
+                "fields": {
+                    "characters": {
+                        "update": { "Int": { "class": "Cleric", "level": 60 } },
+                        "add": { "Fresh": { "level": 12.25 } }
+                    }
+                }
+            }]
+        }));
+        assert_eq!(
+            serde_json::to_string(&cache.account_tree["main"]["characters"]["Int"]["level"])
+                .unwrap(),
+            "60"
+        );
+        assert_eq!(
+            serde_json::to_string(&cache.account_tree["main"]["characters"]["Fresh"]["level"])
+                .unwrap(),
+            "12.25"
+        );
+        assert_eq!(
+            serde_json::to_string(&cache.account_tree["main"]["characters"]["Frac"]["level"])
+                .unwrap(),
+            "60.5"
+        );
     }
 
     #[test]

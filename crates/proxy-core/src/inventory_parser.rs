@@ -24,14 +24,16 @@ const COUNTED_ITEMS: &[(&str, &str)] = &[
     ("Mana Battery - Class Five", "mb5"),
 ];
 
-pub fn character_name_from_inventory_path(path: &Path) -> Option<String> {
+const INVENTORY_SUFFIX: &str = "-inventory.txt";
+
+/// Character name from an EQ `/outputfile` export named `<Char><suffix>`.
+/// `suffix` must be lowercase ASCII; the file name is matched case-insensitively.
+pub(crate) fn character_name_from_export_path(path: &Path, suffix: &str) -> Option<String> {
     let name = path.file_name()?.to_str()?;
-    let lower = name.to_ascii_lowercase();
-    const SUFFIX: &str = "-inventory.txt";
-    if !lower.ends_with(SUFFIX) {
+    if !name.to_ascii_lowercase().ends_with(suffix) {
         return None;
     }
-    let stem = &name[..name.len() - SUFFIX.len()];
+    let stem = &name[..name.len() - suffix.len()];
     if stem.is_empty() {
         None
     } else {
@@ -39,10 +41,29 @@ pub fn character_name_from_inventory_path(path: &Path) -> Option<String> {
     }
 }
 
+pub fn character_name_from_inventory_path(path: &Path) -> Option<String> {
+    character_name_from_export_path(path, INVENTORY_SUFFIX)
+}
+
 pub fn is_inventory_file(path: &Path) -> bool {
     path.file_name()
         .and_then(|n| n.to_str())
-        .is_some_and(|n| n.to_ascii_lowercase().ends_with("-inventory.txt"))
+        .is_some_and(|n| n.to_ascii_lowercase().ends_with(INVENTORY_SUFFIX))
+}
+
+/// Server drops inventory text larger than this. Matches
+/// `MAX_INVENTORY_TEXT_BYTES` in roboToald.
+pub const MAX_INVENTORY_TEXT_BYTES: usize = 512 * 1024;
+
+/// Raw export text to put on `update_inventory`, or `None` when there is nothing
+/// to send. Blank and oversized files are skipped so stored server items stay
+/// as they were.
+pub fn inventory_export_to_send(text: &str) -> Option<&str> {
+    if text.trim().is_empty() || text.len() > MAX_INVENTORY_TEXT_BYTES {
+        None
+    } else {
+        Some(text)
+    }
 }
 
 pub fn default_inventory_result() -> HashMap<String, Value> {
@@ -123,5 +144,16 @@ mod tests {
         std::fs::write(&path, "Name\tCount\nTrakanon Idol\t1\n").unwrap();
         let flags = parse_inventory_file(&path);
         assert_eq!(flags.get("seb"), Some(&Value::Bool(true)));
+    }
+
+    #[test]
+    fn blank_or_oversized_exports_are_not_sent() {
+        assert_eq!(inventory_export_to_send("  \n"), None);
+        let huge = "x".repeat(MAX_INVENTORY_TEXT_BYTES + 1);
+        assert_eq!(inventory_export_to_send(&huge), None);
+        assert_eq!(
+            inventory_export_to_send("Name\tCount\n"),
+            Some("Name\tCount\n")
+        );
     }
 }
