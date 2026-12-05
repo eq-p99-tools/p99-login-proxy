@@ -355,6 +355,59 @@ mod tests {
     }
 
     #[test]
+    fn full_state_and_delta_keep_integer_and_fractional_levels() {
+        let msg = json!({
+            "account_tree": {
+                "main": {
+                    "characters": {
+                        "Int": { "level": 60 },
+                        "Frac": { "level": 60.5 }
+                    }
+                }
+            }
+        });
+        let mut cache = AccountCache::from_full_state(&msg);
+        assert_eq!(
+            serde_json::to_string(&cache.account_tree["main"]["characters"]["Int"]["level"])
+                .unwrap(),
+            "60"
+        );
+        assert_eq!(
+            serde_json::to_string(&cache.account_tree["main"]["characters"]["Frac"]["level"])
+                .unwrap(),
+            "60.5"
+        );
+
+        cache.apply_delta(&json!({
+            "changes": [{
+                "action": "update",
+                "account": "main",
+                "fields": {
+                    "characters": {
+                        "update": { "Int": { "class": "Cleric", "level": 60 } },
+                        "add": { "Fresh": { "level": 12.25 } }
+                    }
+                }
+            }]
+        }));
+        assert_eq!(
+            serde_json::to_string(&cache.account_tree["main"]["characters"]["Int"]["level"])
+                .unwrap(),
+            "60"
+        );
+        assert_eq!(
+            serde_json::to_string(&cache.account_tree["main"]["characters"]["Fresh"]["level"])
+                .unwrap(),
+            "12.25"
+        );
+        assert_eq!(
+            serde_json::to_string(&cache.account_tree["main"]["characters"]["Frac"]["level"])
+                .unwrap(),
+            "60.5"
+        );
+    }
+
+    #[test]
     fn rebuild_tracks_aliases() {
         let tree = json!({ "main": { "aliases": ["Alias1"], "characters": { "Bob": {} } } });
         let cache = AccountCache::rebuild_from_tree(&tree, &[]);

@@ -178,6 +178,31 @@ function normalizeItems(raw: unknown): CharacterItems | undefined {
   return raw as CharacterItems;
 }
 
+/** JSON number from the account tree. Integers and fractions are both kept. */
+function parseCharacterLevel(value: unknown): number | null | undefined {
+  if (value == null) {
+    return null;
+  }
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return undefined;
+  }
+  return value;
+}
+
+/**
+ * Integer levels stay integers (`60`). Any other finite level is shown to two
+ * decimal places (`60.50`), so an int is never displayed with a trailing `.00`.
+ */
+export function formatCharacterLevel(level: number | null | undefined): string {
+  if (level == null || !Number.isFinite(level)) {
+    return "";
+  }
+  if (Number.isInteger(level)) {
+    return String(level);
+  }
+  return level.toFixed(2);
+}
+
 function normalizeCharactersMap(raw: unknown): Record<string, CharacterEntry> | undefined {
   if (raw == null || typeof raw !== "object" || Array.isArray(raw)) {
     return undefined;
@@ -193,7 +218,7 @@ function normalizeCharactersMap(raw: unknown): Record<string, CharacterEntry> | 
       bind: typeof e.bind === "string" ? e.bind : e.bind == null ? null : undefined,
       park: typeof e.park === "string" ? e.park : e.park == null ? null : undefined,
       class: typeof e.class === "string" ? e.class : e.class == null ? null : undefined,
-      level: typeof e.level === "number" ? e.level : e.level == null ? null : undefined,
+      level: parseCharacterLevel(e.level),
       items: normalizeItems(e.items),
     };
   }
@@ -236,8 +261,9 @@ export interface SsoLoggedInEntry {
 
 function formatLoggedInCharacterMeta(entry: SsoLoggedInEntry): string {
   const parts: string[] = [];
-  if (entry.level != null) {
-    parts.push(String(entry.level));
+  const levelText = formatCharacterLevel(entry.level);
+  if (levelText) {
+    parts.push(levelText);
   }
   if (entry.className) {
     parts.push(entry.className);
@@ -844,7 +870,7 @@ function buildCharacterRow(
     name,
     class: abbreviateClass(classRaw),
     classRaw,
-    level: level != null ? String(level) : "",
+    level: formatCharacterLevel(level),
     st: keyCell(items.st),
     vp: keyCell(items.vp),
     seb: keyCell(items.seb),

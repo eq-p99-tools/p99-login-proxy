@@ -1,10 +1,10 @@
-/** Fixed column widths matching Python ui.py table definitions. */
+/** Fixed column widths matching Python ui.py table definitions. Level is wider so `60.50` fits. */
 
 export const SSO_CHARACTER_WIDTHS = {
   readiness: 26,
   name: 106,
   class: 74,
-  level: 30,
+  level: 52,
   st: 26,
   vp: 26,
   seb: 26,
@@ -93,7 +93,7 @@ export const LOCAL_CHARACTER_WIDTHS = {
   readiness: 26,
   name: 106,
   class: 74,
-  level: 30,
+  level: 52,
   st: 26,
   vp: 26,
   seb: 26,

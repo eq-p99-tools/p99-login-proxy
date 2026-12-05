@@ -92,8 +92,42 @@ describe("flattenCharacters", () => {
 
     expect(rows.map((r) => r.name)).toEqual(["Amy", "Zara"]);
     expect(rows[0].class).toBe("Necro");
+    expect(rows[0].level).toBe("50");
+    expect(rows[1].level).toBe("55");
     expect(rows[0].st).toBe(KEY_COLUMN_YES);
     expect(rows[1].readiness).toBe(TIER_EMOJI_LOTS);
+  });
+
+  it("shows an integer level as an integer and a fractional level to two decimals", () => {
+    const rows = flattenCharacters(
+      normalizeAccountTree({
+        acct: {
+          characters: {
+            Int: { level: 60 },
+            Whole: { level: 60.0 },
+            Frac: { level: 60.5 },
+            Tenth: { level: 9.1 },
+            Missing: { level: null },
+            Text: { level: "60.5" },
+            Bool: { level: true },
+          },
+        },
+      }),
+    );
+    const byName = Object.fromEntries(rows.map((row) => [row.name, row.level]));
+    expect(byName.Int).toBe("60");
+    expect(byName.Whole).toBe("60");
+    expect(byName.Frac).toBe("60.50");
+    expect(byName.Tenth).toBe("9.10");
+    expect(byName.Missing).toBe("");
+    expect(byName.Text).toBe("");
+    expect(byName.Bool).toBe("");
+
+    const stored = normalizeAccountTree({
+      acct: { characters: { Int: { level: 60 }, Frac: { level: 60.5 } } },
+    });
+    expect(stored.acct.characters?.Int.level).toBe(60);
+    expect(stored.acct.characters?.Frac.level).toBe(60.5);
   });
 
   it("marks unknown lizard count with ?", () => {
@@ -442,6 +476,28 @@ describe("ssoLoggedInSummary", () => {
     });
     expect(formatSsoLoggedInTooltip(listSsoLoggedInCharacters(tree, nowMs))).toBe(
       "A (55 Magician) — alice\nB (60 Warrior) — bob",
+    );
+  });
+
+  it("formats a fractional logged-in level to two decimals and leaves an integer alone", () => {
+    const nowMs = Date.parse("2026-07-14T00:00:00Z");
+    const tree = normalizeAccountTree({
+      main: {
+        characters: { A: { class: "Cleric", level: 60.5 } },
+        last_login: "2026-07-13T23:59:30Z",
+        active_character: "A",
+        last_login_by: "alice",
+      },
+      alt: {
+        characters: { B: { class: "Warrior", level: 60 } },
+        last_login: "2026-07-13T23:59:00Z",
+        active_character: "B",
+        last_login_by: "bob",
+      },
+    });
+    expect(listSsoLoggedInCharacters(tree, nowMs).map((entry) => entry.level)).toEqual([60.5, 60]);
+    expect(formatSsoLoggedInTooltip(listSsoLoggedInCharacters(tree, nowMs))).toBe(
+      "A (60.50 Cleric) — alice\nB (60 Warrior) — bob",
     );
   });
 });

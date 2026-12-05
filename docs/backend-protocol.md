@@ -313,7 +313,7 @@ The schema requires `type`, `account_tree`, `count`, `dynamic_tag_zones`, `dynam
 | `characters` keys | string | **SSO gate** (lowercased); also decides which characters get telemetry |
 | `characters.*.class` | string enum | UI |
 | `characters.*.bind` / `park` | zone key string \| null | UI (null = unknown) |
-| `characters.*.level` | int \| null | UI |
+| `characters.*.level` | number \| null | UI. A JSON number inside the loosely typed tree (not its own schema property). The proxy shows an integer with no decimal part and any other finite number to two decimal places. A non-number is ignored. |
 | `characters.*.items` | object | UI (see below) |
 | `characters.*.keys` | object | Legacy duplicate of `seb` / `vp` / `st` for old clients; **[reference]** still emitted. New clients read `items`. |
 | `characters.*.notes` | string \| null | Character login notes (plain text) |
@@ -499,12 +499,13 @@ General rules for every telemetry message:
 | Field | Type | Notes |
 |---|---|---|
 | `park_location` / `bind_location` | zone key string, optional | The proxy maps EQ zone names to short keys (`veeshan`, `tox`, `kael`, ...), falling back to the lowercased zone name |
-| `level` | int, optional | |
+| `level` | number, optional | Character level. The proxy sends an integer parsed from the EQ log. |
 | `items` | object, optional | Partial update of the `items` wire keys (§5.2), for example a key looted from a log line. Older clients sent their whole parsed inventory here. |
 | `keys` | object, optional | Legacy `seb` / `vp` / `st`. **[reference]** merges with `items`; `items` wins on conflict. |
 
 - Proxy: sends only fields it has, never blank strings or empty `items`, and skips a message that would not change what it last sent for that character on this connection.
-- **[reference]** counts as a heartbeat (same side effects), then updates only valid fields that are present. A missing field, `null`, or an invalid value leaves the stored value unchanged: a location must be a non-blank string of at most 64 characters, `level` an integer 1–255 (a boolean is not a level), key and flag items booleans, and count items integers 0–100000. A boolean sent for a count key becomes 1 or 0. Parking in a key zone can also mark the matching key. A `delta` is scheduled whenever the character was found and accessible.
+- **[reference]** counts as a heartbeat (same side effects), then updates only valid fields that are present. A missing field, `null`, or an invalid value leaves the stored value unchanged: a location must be a non-blank string of at most 64 characters, `level` an integer 1–255 (a boolean is not a level, and a fractional number is dropped rather than truncated), key and flag items booleans, and count items integers 0–100000. A boolean sent for a count key becomes 1 or 0. Parking in a key zone can also mark the matching key. A `delta` is scheduled whenever the character was found and accessible.
+- Schema mismatch: `update_location.level` is a JSON number, so a fractional level is valid on the wire. **[reference]** is stricter and still drops anything that is not an integer 1–255. `characters.*.level` on `full_state` / `delta` is not a schema property (`account_tree` and `changes` stay loose objects); the proxy accepts a JSON number there and does not coerce an integer into a float.
 
 #### `update_inventory`
 

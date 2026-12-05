@@ -379,6 +379,31 @@ fn update_location_omits_absent_optionals() {
 }
 
 #[test]
+fn update_location_level_accepts_integer_and_fraction() {
+    let schema = contract_schema();
+    let validator = jsonschema::validator_for(&schema).expect("compile contract schema");
+    for level in [json!(60), json!(60.5)] {
+        let msg = json!({
+            "type": "update_location",
+            "character_name": "Zzzz",
+            "level": level,
+        });
+        if let Err(err) = validator.validate(&msg) {
+            panic!("level {level} failed schema validation: {err}");
+        }
+    }
+    let rejected = json!({
+        "type": "update_location",
+        "character_name": "Zzzz",
+        "level": "60",
+    });
+    assert!(
+        validator.validate(&rejected).is_err(),
+        "a string level must stay invalid"
+    );
+}
+
+#[test]
 fn all_fixtures_validate_against_schema() {
     let schema = contract_schema();
     let validator = jsonschema::validator_for(&schema).expect("compile contract schema");

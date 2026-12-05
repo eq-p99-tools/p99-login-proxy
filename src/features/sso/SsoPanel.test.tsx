@@ -61,6 +61,30 @@ describe("SsoPanel", () => {
     }
   });
 
+  it("shows integer levels as integers and fractional levels to two decimals", async () => {
+    const client = new MockClient();
+    client.setMockAccounts({
+      account_tree: {
+        main: {
+          characters: {
+            Int: { class: "Cleric", level: 60 },
+            Frac: { class: "Wizard", level: 60.5 },
+          },
+        },
+      },
+      account_count: 1,
+    });
+    render(
+      <AppProviders client={client}>
+        <SsoPanel />
+      </AppProviders>,
+    );
+    const table = await screen.findByRole("table");
+    expect(within(table).getByText("60")).toBeTruthy();
+    expect(within(table).getByText("60.50")).toBeTruthy();
+    expect(within(table).queryByText("60.00")).toBeNull();
+  });
+
   it("shows and searches SSO character names on the aliases and tags subtabs", async () => {
     const client = new MockClient();
     client.setMockAccounts({

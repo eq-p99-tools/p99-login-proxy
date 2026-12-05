@@ -145,7 +145,10 @@
         "character_name": { "type": "string" },
         "park_location": { "type": "string" },
         "bind_location": { "type": "string" },
-        "level": { "type": "integer" },
+        "level": {
+          "type": "number",
+          "description": "Character level. An integer or a fractional number. Clients show an integer with no decimal part and any other finite number to two decimal places."
+        },
         "items": { "type": "object" },
         "keys": { "type": "object" }
       }
