@@ -1,10 +1,18 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use notify_debouncer_mini::{new_debouncer, DebounceEventResult};
+use notify_debouncer_mini::{new_debouncer, DebounceEventResult, DebouncedEventKind};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use tracing::warn;
+
+/// `notify-debouncer-mini` emits `AnyContinuous` while events for a path are
+/// still arriving, then `Any` once the path has been quiet for the debounce
+/// interval. Only the finished write should be logged and read. The enum is
+/// non-exhaustive, so any future in-progress kind is dropped the same way.
+fn is_finished_write(kind: DebouncedEventKind) -> bool {
+    matches!(kind, DebouncedEventKind::Any)
+}
 
 pub struct WatcherHandle {
     cancel: CancellationToken,
@@ -42,7 +50,9 @@ impl WatcherHandle {
                     msg = debounce_rx.recv() => {
                         if let Some(Ok(events)) = msg {
                             for ev in events {
-                                let _ = event_tx.send(ev.path).await;
+                                if is_finished_write(ev.kind) {
+                                    let _ = event_tx.send(ev.path).await;
+                                }
                             }
                         }
                     }
@@ -54,5 +64,56 @@ impl WatcherHandle {
 
     pub fn stop(self) {
         self.cancel.cancel();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    use notify_debouncer_mini::{DebouncedEvent, DebouncedEventKind};
+
+    use super::is_finished_write;
+
+    fn event(name: &str, kind: DebouncedEventKind) -> DebouncedEvent {
+        DebouncedEvent::new(PathBuf::from(name), kind)
+    }
+
+    fn finished_paths(events: &[DebouncedEvent]) -> Vec<&Path> {
+        events
+            .iter()
+            .filter(|ev| is_finished_write(ev.kind))
+            .map(|ev| ev.path.as_path())
+            .collect()
+    }
+
+    #[test]
+    fn in_progress_events_are_dropped() {
+        let events = [
+            event("Domiago-Inventory.txt", DebouncedEventKind::AnyContinuous),
+            event("Domiago-Spellbook.txt", DebouncedEventKind::AnyContinuous),
+        ];
+        assert!(finished_paths(&events).is_empty());
+    }
+
+    #[test]
+    fn a_lone_finished_write_is_kept() {
+        let events = [event("Domiago-Inventory.txt", DebouncedEventKind::Any)];
+        assert_eq!(
+            finished_paths(&events),
+            [Path::new("Domiago-Inventory.txt")]
+        );
+    }
+
+    #[test]
+    fn only_the_finished_write_is_kept_when_both_kinds_arrive() {
+        let events = [
+            event("Domiago-Inventory.txt", DebouncedEventKind::AnyContinuous),
+            event("Domiago-Spellbook.txt", DebouncedEventKind::Any),
+        ];
+        assert_eq!(
+            finished_paths(&events),
+            [Path::new("Domiago-Spellbook.txt")]
+        );
     }
 }
