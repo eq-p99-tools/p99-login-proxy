@@ -1157,7 +1157,7 @@ dependencies = [
 [[package]]
 name = "eq-network-login"
 version = "0.1.2"
-source = "git+https://github.com/eq-p99-tools/eq-network?branch=main#7e254f5868d94ee415198acc0d656e383b59c878"
+source = "git+https://github.com/eq-p99-tools/eq-network?branch=main#ab366c38d4de32eeb6c822f7989bb5f464022d7c"
 dependencies = [
  "cbc",
  "cipher",
@@ -1170,12 +1170,14 @@ dependencies = [
 [[package]]
 name = "eq-network-transport"
 version = "0.1.2"
-source = "git+https://github.com/eq-p99-tools/eq-network?branch=main#7e254f5868d94ee415198acc0d656e383b59c878"
+source = "git+https://github.com/eq-p99-tools/eq-network?branch=main#ab366c38d4de32eeb6c822f7989bb5f464022d7c"
 dependencies = [
  "anyhow",
  "crc32fast",
+ "log",
  "miniz_oxide",
  "rand 0.8.8",
+ "serde",
  "thiserror 2.0.18",
 ]
 
