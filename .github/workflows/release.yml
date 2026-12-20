@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   validate-tag:
-    uses: eq-p99-tools/release-workflows/.github/workflows/validate.yml@0f1e8827682cf3eee7ae5ca60bee78bb26f60c17
+    uses: eq-p99-tools/release-workflows/.github/workflows/validate.yml@698de043d611160ec7d9bcbc06d99c792ffc7acf
     permissions:
       contents: read
       actions: read
@@ -53,6 +53,8 @@ jobs:
         run: npm run build
 
   build-windows:
+    outputs:
+      unsigned-sha256: ${{ steps.unsigned.outputs.sha256 }}
     needs: [validate-tag, quality]
     env:
       RELEASE_VERSION: ${{ needs.validate-tag.outputs.version }}
@@ -87,12 +89,66 @@ jobs:
         run: cargo test -p proxy-core clears_readonly_without_spawning_a_console_process
       - name: Build portable executable
         run: npm run tauri build -- --target x86_64-pc-windows-msvc --no-bundle
+      - name: Stage unsigned Windows executable
+        id: unsigned
+        env:
+          WINDOWS_EXE: P99LoginProxy-${{ needs.validate-tag.outputs.version }}.exe
+        shell: pwsh
+        run: |
+          $dir = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/unsigned"
+          $exe = Copy-Item -LiteralPath "target/x86_64-pc-windows-msvc/release/P99LoginProxy.exe" -Destination "$dir/$env:WINDOWS_EXE" -PassThru
+          $hash = (Get-FileHash -LiteralPath $exe.FullName -Algorithm SHA256).Hash
+          "sha256=$hash" >> $env:GITHUB_OUTPUT
+          "Unsigned Windows executable SHA-256 $hash" >> $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-proxy-windows
+          path: ${{ runner.temp }}/unsigned/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  sign-windows:
+    needs: [validate-tag, build-windows]
+    runs-on: windows-2025
+    environment: windows-signing
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      WINDOWS_EXE: P99LoginProxy-${{ needs.validate-tag.outputs.version }}.exe
+      RELEASE_VERSION: ${{ needs.validate-tag.outputs.version }}
+    steps:
+      # Isolate signing from repository code, build tools and executable smoke tests.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned-proxy-windows
+          path: unsigned
+      - name: Verify the approved build digest
+        shell: pwsh
+        env:
+          EXPECTED: ${{ needs.build-windows.outputs.unsigned-sha256 }}
+        run: |
+          $hash = (Get-FileHash -LiteralPath "unsigned/$env:WINDOWS_EXE" -Algorithm SHA256).Hash
+          if ($hash -cne $env:EXPECTED) { throw 'Unsigned executable changed' }
+      - name: Sign the Windows executable
+        uses: eq-p99-tools/release-workflows/actions/sign-windows@698de043d611160ec7d9bcbc06d99c792ffc7acf
+        with:
+          path: ${{ github.workspace }}/unsigned/${{ env.WINDOWS_EXE }}
+        env:
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          AZURE_SIGNING_PROFILE: ${{ vars.AZURE_SIGNING_PROFILE }}
       - name: Package legacy-compatible update zip
         shell: pwsh
         run: |
           $version = $env:RELEASE_VERSION
           $exe = "P99LoginProxy-$version.exe"
-          Copy-Item "target/x86_64-pc-windows-msvc/release/P99LoginProxy.exe" $exe
+          Copy-Item -LiteralPath "unsigned/$env:WINDOWS_EXE" -Destination $exe
+          if ((Get-AuthenticodeSignature -LiteralPath $exe).Status -ne "Valid") { throw "Invalid Windows signature" }
           Compress-Archive -Path $exe -DestinationPath "P99LoginProxy-$version.zip" -Force
       - name: Validate update archive layout
         shell: pwsh
@@ -110,6 +166,12 @@ jobs:
             if ($entry.FullName -cne $expected -or $entry.Length -eq 0) {
               throw "Expected top-level member '$expected', found '$($entry.FullName)'"
             }
+            $stream = $entry.Open()
+            try {
+              $inner = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash
+              if ($inner -cne (Get-FileHash -LiteralPath $expected).Hash) { throw "ZIP member changed" }
+              "Signed Windows executable SHA-256 $inner" >> $env:GITHUB_STEP_SUMMARY
+            } finally { $stream.Dispose() }
           } finally {
             $zip.Dispose()
           }
@@ -239,7 +301,7 @@ jobs:
           chmod 0755 "$exe"
           ln -s /Applications volume/Applications
       - name: Sign and notarize P99 Login Proxy
-        uses: eq-p99-tools/release-workflows/actions/sign-macos@0f1e8827682cf3eee7ae5ca60bee78bb26f60c17
+        uses: eq-p99-tools/release-workflows/actions/sign-macos@698de043d611160ec7d9bcbc06d99c792ffc7acf
         with:
           volume-directory: ${{ github.workspace }}/volume
           app-path: ${{ github.workspace }}/volume/P99 Login Proxy.app
@@ -282,8 +344,8 @@ jobs:
           if-no-files-found: error
 
   draft:
-    needs: [validate-tag, build-windows, build-linux, sign-macos]
-    uses: eq-p99-tools/release-workflows/.github/workflows/draft.yml@0f1e8827682cf3eee7ae5ca60bee78bb26f60c17
+    needs: [validate-tag, sign-windows, build-linux, sign-macos]
+    uses: eq-p99-tools/release-workflows/.github/workflows/draft.yml@698de043d611160ec7d9bcbc06d99c792ffc7acf
     permissions:
       contents: write
       actions: read

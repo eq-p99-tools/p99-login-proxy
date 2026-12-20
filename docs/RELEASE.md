@@ -18,7 +18,7 @@ Keep the Python release workflow on `python` unchanged. Each tag runs the workfl
 from the tagged tree. The shared validator checks the tag and branch ancestry,
 then supplies the source commit and bare version to all platform builds.
 The version stamp updates npm, Cargo and Tauri metadata in the build checkout.
-Keep the validator, macOS signing action and draft workflow pinned to the same
+Keep the validator, both signing actions and draft workflow pinned to the same
 reviewed commit of `eq-p99-tools/release-workflows`.
 
 ## Release assets
@@ -95,6 +95,21 @@ replaces the file referenced by `$APPIMAGE`, and relaunches.
 macOS auto-update downloads `P99LoginProxy-{version}-universal.dmg`, verifies it against
 `SHA256SUMS`, mounts the image, replaces the installed `.app` bundle, and relaunches.
 The running app must already live outside the DMG (typically `/Applications`).
+
+## Windows signing
+
+Restrict the `windows-signing` environment to protected `v2.*` tags.
+Configure its six [Azure signing variables](https://github.com/eq-p99-tools/release-workflows/tree/698de043d611160ec7d9bcbc06d99c792ffc7acf/actions/sign-windows)
+and bind a dedicated GitHub OIDC identity to this environment. Limit Azure
+signing rights to the intended Public Trust profile.
+
+The signing runner checks the unsigned build digest before requesting a
+timestamped Authenticode signature. A missing or invalid signature blocks
+the draft. Verify the published file hashes and GitHub attestations as well
+as the executable's publisher and timestamp before running it.
+
+The ZIP contains the exact signed executable. Its signature is independent
+of the Microsoft signature on the WebView2 bootstrapper.
 
 ## macOS signing
 
