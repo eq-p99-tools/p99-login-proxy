@@ -113,7 +113,7 @@ jobs:
           } finally {
             $zip.Dispose()
           }
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-release
           path: P99LoginProxy-${{ env.RELEASE_VERSION }}.zip
@@ -157,7 +157,7 @@ jobs:
             exit 1
           fi
           install -m 0755 "${images[0]}" "P99LoginProxy-${RELEASE_VERSION}-x86_64.AppImage"
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-release
           path: P99LoginProxy-${{ env.RELEASE_VERSION }}-x86_64.AppImage
@@ -200,7 +200,7 @@ jobs:
           [[ -z "$(find "$app" -type l -print)" ]]
           [[ -x "$app/Contents/MacOS/P99LoginProxy" ]]
           lipo "$app/Contents/MacOS/P99LoginProxy" -verify_arch arm64 x86_64
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: unsigned-proxy-macos
           path: target/universal-apple-darwin/release/bundle/macos/P99 Login Proxy.app
@@ -275,7 +275,7 @@ jobs:
           lipo "$app/Contents/MacOS/P99LoginProxy" -verify_arch arm64 x86_64
           cmp "volume/P99 Login Proxy.app/Contents/MacOS/P99LoginProxy" "$app/Contents/MacOS/P99LoginProxy"
           cmp "volume/P99 Login Proxy.app/Contents/Info.plist" "$app/Contents/Info.plist"
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos-release
           path: P99LoginProxy-${{ env.RELEASE_VERSION }}-universal.dmg
