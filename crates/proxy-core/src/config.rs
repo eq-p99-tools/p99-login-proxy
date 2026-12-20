@@ -79,12 +79,24 @@ pub fn config_file_path() -> Option<PathBuf> {
             return Some(cwd.join("proxyconfig.ini"));
         }
     }
-    let appimage = if cfg!(target_os = "linux") {
-        std::env::var_os("APPIMAGE").map(PathBuf::from)
-    } else {
-        None
-    };
-    release_config_file_path(appimage, std::env::current_exe().ok())
+    #[cfg(all(not(debug_assertions), target_os = "macos"))]
+    {
+        return macos_application_support_dir().map(|dir| dir.join("proxyconfig.ini"));
+    }
+    #[cfg(not(all(not(debug_assertions), target_os = "macos")))]
+    {
+        let appimage = if cfg!(target_os = "linux") {
+            std::env::var_os("APPIMAGE").map(PathBuf::from)
+        } else {
+            None
+        };
+        release_config_file_path(appimage, std::env::current_exe().ok())
+    }
+}
+
+/// macOS release data directory: `~/Library/Application Support/P99LoginProxy`.
+pub fn macos_application_support_dir() -> Option<PathBuf> {
+    directories::BaseDirs::new().map(|dirs| dirs.data_dir().join("P99LoginProxy"))
 }
 
 fn release_config_file_path(
@@ -580,5 +592,22 @@ mod tests {
             release_config_file_path(None, Some(exe)),
             Some(PathBuf::from("/opt/p99/proxyconfig.ini"))
         );
+    }
+
+    #[test]
+    fn macos_application_support_dir_uses_p99_folder() {
+        let dir = macos_application_support_dir().expect("home directory");
+        assert_eq!(
+            dir.file_name().and_then(|name| name.to_str()),
+            Some("P99LoginProxy")
+        );
+        #[cfg(target_os = "macos")]
+        {
+            assert!(
+                dir.ends_with("Library/Application Support/P99LoginProxy"),
+                "unexpected macOS data dir: {}",
+                dir.display()
+            );
+        }
     }
 }

@@ -49,6 +49,14 @@ pub fn portable_app_directory() -> Option<std::path::PathBuf> {
         }
     }
 
+    #[cfg(all(not(debug_assertions), target_os = "macos"))]
+    {
+        if let Some(dir) = proxy_core::macos_application_support_dir() {
+            let _ = std::fs::create_dir_all(&dir);
+            return Some(dir);
+        }
+    }
+
     std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(std::path::Path::to_path_buf))

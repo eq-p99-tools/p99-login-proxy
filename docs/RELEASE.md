@@ -19,12 +19,13 @@ repository-wide, but each workflow runs from the tagged commit’s tree.
 
 ## Release assets
 
-Each v2 draft release publishes exactly three downloadable assets:
+Each v2 draft release publishes exactly four downloadable assets:
 
 | Asset | MIME type | Used by |
 |-------|-----------|---------|
 | `P99LoginProxy-{version}.zip` | `application/zip` | Windows portable updater (v1 + v2) |
 | `P99LoginProxy-{version}-x86_64.AppImage` | `application/vnd.appimage` | Linux AppImage users/updater |
+| `P99LoginProxy-{version}-universal.dmg` | `application/x-apple-diskimage` | macOS users/updater (Apple Silicon and Intel) |
 | `SHA256SUMS` | `text/plain` | Native v2 artifact verification |
 
 The zip contains exactly one top-level member: `P99LoginProxy-{version}.exe`. Native
@@ -41,12 +42,13 @@ order on the release no longer matters.
    matters: semver compares `rc.10` above `rc.9` but `rc10` as text, below `rc9`, so the
    release workflow rejects identifiers that mix letters and digits. The old `v2.0.0-rcN`
    tags all sort below any 2.0.1 release.
-3. CI creates a **draft** release with both assets. Inspect it before publishing.
+3. CI creates a **draft** release with the platform assets. Inspect it before publishing.
 4. Confirm:
    - GitHub marks the release **prerelease** (tag contains `-`).
    - Windows zip layout is valid.
    - AppImage MIME type is `application/vnd.appimage`.
-   - `SHA256SUMS` contains and verifies both platform artifacts.
+   - DMG MIME type is `application/x-apple-diskimage`.
+   - `SHA256SUMS` contains and verifies the zip, AppImage, and DMG.
 5. Publish the draft manually. Opted-in v1 clients (`opt_into_prereleases = True`) can
    then see the RC; ordinary v1.4.2 installs do not.
 
@@ -65,7 +67,7 @@ and not required for the updater migration itself.
 - [ ] Tag matches `v2.<minor>.<patch>[-prerelease]`, prerelease like `rc.N`
 - [ ] Tagged commit is on `origin/rust`
 - [ ] Draft is marked prerelease when the tag suffix is present
-- [ ] Windows zip, Linux AppImage, and `SHA256SUMS` assets present with expected names
+- [ ] Windows zip, Linux AppImage, macOS DMG, and `SHA256SUMS` assets present with expected names
 - [ ] `sha256sum --check SHA256SUMS` succeeds
 - [ ] Release notes mention WebView2 bootstrap, stable exe, token backup, and rollback
 
@@ -86,6 +88,27 @@ Linux AppImage auto-update uses the same release list but downloads
 `P99LoginProxy-{version}-x86_64.AppImage`, backs up the current AppImage, atomically
 replaces the file referenced by `$APPIMAGE`, and relaunches.
 
+macOS auto-update downloads `P99LoginProxy-{version}-universal.dmg`, verifies it against
+`SHA256SUMS`, mounts the image, replaces the installed `.app` bundle, and relaunches.
+The running app must already live outside the DMG (typically `/Applications`).
+
+## macOS signing secrets
+
+The macOS release job signs with a **Developer ID Application** certificate and
+notarizes the DMG. Add these GitHub Actions secrets (names only; do not commit values):
+
+| Secret | Purpose |
+|--------|---------|
+| `APPLE_CERTIFICATE` | Base64 of the Developer ID Application `.p12` |
+| `APPLE_CERTIFICATE_PASSWORD` | Password used when exporting that `.p12` |
+| `APPLE_TEAM_ID` | Apple Developer Team ID |
+| `APPLE_ID` and `APPLE_PASSWORD` | Apple ID email and app-specific password for notarization |
+| or `APPLE_API_ISSUER`, `APPLE_API_KEY`, `APPLE_API_KEY_PATH` | App Store Connect issuer ID, key ID, and `.p8` private key contents |
+
+`APPLE_SIGNING_IDENTITY` is inferred from the imported certificate. The workflow
+generates a throwaway `KEYCHAIN_PASSWORD`. Apple Development and Apple Distribution
+certificates are rejected.
+
 There is no bridge Python release. Users must launch the stable `P99LoginProxy.exe`
 after migration — old Start Menu/desktop shortcuts may still point at
 `P99LoginProxy-1.4.2.exe`.
@@ -105,8 +128,9 @@ Microsoft and retry.
 ### Config and CSV files
 
 Place `proxyconfig.ini`, `local_accounts.csv`, and `local_characters.csv` beside
-`P99LoginProxy.exe` on Windows or beside the launched `$APPIMAGE` on Linux. v1 sometimes
-used CWD-relative paths.
+`P99LoginProxy.exe` on Windows or beside the launched `$APPIMAGE` on Linux. On macOS
+those files, plus `proxy.log` and `github_auth.json`, live in
+`~/Library/Application Support/P99LoginProxy`. v1 sometimes used CWD-relative paths.
 
 On first start v2:
 
@@ -165,6 +189,12 @@ Linux AppImage build:
 npm run tauri build -- --target x86_64-unknown-linux-gnu --config src-tauri/tauri.linux.bundle.json
 ```
 
+macOS universal DMG build:
+
+```bash
+bash scripts/build-macos-dmg.sh
+```
+
 Package and inspect the Windows zip locally:
 
 ```powershell
@@ -185,7 +215,7 @@ Run on clean Windows 10 and Windows 11 before stable `v2.0.0`:
 2. Previously updated install running stable `P99LoginProxy.exe`
 3. Relaunch, INI/CSV import, tokens/keyring, EQ auto-detect, eqhost, `eqclient.ini` logging
 4. All supported SSO backends (built-in and custom), local accounts, full exit/restore
-5. RC-to-next-RC native self-update on Windows zip and Linux AppImage
+5. RC-to-next-RC native self-update on Windows zip, Linux AppImage, and macOS DMG
 6. Documented manual rollback, INI/token restoration, stale shortcut handling
 
 Until this matrix passes, treat migration as **unverified** in support communications.

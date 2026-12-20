@@ -23,8 +23,8 @@ executable, and relaunch. Native v2 verifies the zip against the release `SHA256
 requires exactly one correctly named top-level executable, and waits for the old process
 to exit before initializing the replacement.
 
-Linux AppImage assets are published beside the zip on the same GitHub release but are
-ignored by legacy v1 updaters.
+Linux AppImage and macOS DMG assets are published beside the zip on the same GitHub
+release but are ignored by legacy v1 updaters.
 
 ## Beta checklist
 

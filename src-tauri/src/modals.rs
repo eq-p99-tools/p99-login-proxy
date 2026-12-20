@@ -222,6 +222,8 @@ fn show_modal_window(app: &AppHandle) {
         // Toggling re-asserts the topmost z-order above windows raised since it opened.
         let _ = window.set_always_on_top(false);
         let _ = window.set_always_on_top(true);
+        #[cfg(target_os = "macos")]
+        let _ = window.set_visible_on_all_workspaces(true);
         let _ = window.set_focus();
         let _ = window.request_user_attention(Some(UserAttentionType::Critical));
         let _ = app.emit_to(MODAL_WINDOW, MODALS_UPDATED_EVENT, ());
@@ -233,6 +235,7 @@ fn show_modal_window(app: &AppHandle) {
         .inner_size(480.0, 380.0)
         .min_inner_size(360.0, 240.0)
         .always_on_top(true)
+        .visible_on_all_workspaces(true)
         .center()
         .focused(true)
         .resizable(true)

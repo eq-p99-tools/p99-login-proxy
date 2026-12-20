@@ -11,8 +11,8 @@ use std::time::Duration;
 use chrono::{Local, NaiveTime, TimeZone};
 use futures_util::StreamExt;
 use proxy_core::{
-    expected_linux_appimage_asset_name, expected_windows_zip_asset_name, load_config, version,
-    version_string,
+    expected_linux_appimage_asset_name, expected_macos_dmg_asset_name,
+    expected_windows_zip_asset_name, load_config, version, version_string,
 };
 use pulldown_cmark::{html, Options, Parser};
 use semver::Version;
@@ -454,6 +454,8 @@ fn expected_update_asset_name(version: &Version) -> String {
         expected_windows_zip_asset_name(version)
     } else if cfg!(target_os = "linux") {
         expected_linux_appimage_asset_name(version)
+    } else if cfg!(target_os = "macos") {
+        expected_macos_dmg_asset_name(version)
     } else {
         String::new()
     }
@@ -608,7 +610,11 @@ pub async fn install_update(app: &AppHandle, target_version_raw: &str) -> Result
     {
         replace_appimage(&bytes)
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    {
+        replace_macos_app(&bytes)
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
         let _ = bytes;
         Err("Automatic updates are not supported on this platform.".into())
@@ -751,7 +757,7 @@ fn set_executable(path: &Path) -> Result<(), String> {
     std::fs::set_permissions(path, perms).map_err(|error| error.to_string())
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn is_directory_writable(path: &Path) -> Result<bool, String> {
     let probe = path.join(format!(".p99-write-test-{}", std::process::id()));
     match std::fs::File::create(&probe) {
@@ -763,6 +769,147 @@ fn is_directory_writable(path: &Path) -> Result<bool, String> {
         Err(error) => Err(format!(
             "Could not verify write access to {}: {error}",
             path.display()
+        )),
+    }
+}
+
+/// Locate the `.app` bundle that contains *exe* (`…/Foo.app/Contents/MacOS/P99LoginProxy`).
+#[cfg(any(target_os = "macos", test))]
+fn macos_app_bundle_from_exe(exe: &Path) -> Option<PathBuf> {
+    exe.ancestors()
+        .find(|path| path.extension().and_then(|ext| ext.to_str()) == Some("app"))
+        .map(Path::to_path_buf)
+}
+
+#[cfg(target_os = "macos")]
+fn macos_executable_in_bundle(bundle: &Path) -> PathBuf {
+    bundle.join("Contents").join("MacOS").join("P99LoginProxy")
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn hdiutil_mount_point(attach_output: &str) -> Option<PathBuf> {
+    attach_output.lines().rev().find_map(|line| {
+        line.split('\t')
+            .map(str::trim)
+            .find(|field| field.starts_with("/Volumes/"))
+            .map(PathBuf::from)
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn replace_macos_app(dmg_bytes: &[u8]) -> Result<PathBuf, String> {
+    let current_exe = std::env::current_exe().map_err(|error| error.to_string())?;
+    let current_bundle = macos_app_bundle_from_exe(&current_exe).ok_or_else(|| {
+        "Automatic updates require the installed P99 Login Proxy.app bundle. Copy the app from the DMG into Applications, then retry.".to_string()
+    })?;
+    if current_bundle.starts_with("/Volumes") {
+        return Err(
+            "Automatic updates cannot replace an app that is still running from the DMG. Copy it to Applications first.".into(),
+        );
+    }
+    let parent = current_bundle
+        .parent()
+        .ok_or_else(|| "App bundle has no parent directory".to_string())?;
+    if !is_directory_writable(parent)? {
+        return Err(format!(
+            "Cannot update {} because the directory is not writable.",
+            parent.display()
+        ));
+    }
+
+    let work = std::env::temp_dir().join(format!("p99-login-proxy-update-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work).map_err(|error| error.to_string())?;
+    let dmg_path = work.join("update.dmg");
+    std::fs::write(&dmg_path, dmg_bytes)
+        .map_err(|error| format!("Could not write downloaded DMG: {error}"))?;
+
+    let attach = std::process::Command::new("hdiutil")
+        .args(["attach", "-nobrowse", "-readonly", "-noverify"])
+        .arg(&dmg_path)
+        .output()
+        .map_err(|error| format!("Could not mount update DMG: {error}"))?;
+    if !attach.status.success() {
+        let _ = std::fs::remove_dir_all(&work);
+        return Err(format!(
+            "Could not mount update DMG: {}",
+            String::from_utf8_lossy(&attach.stderr)
+        ));
+    }
+    let stdout = String::from_utf8_lossy(&attach.stdout);
+    let mount = hdiutil_mount_point(&stdout).ok_or_else(|| {
+        let _ = std::process::Command::new("hdiutil")
+            .args(["detach", "-quiet"])
+            .arg(&dmg_path)
+            .status();
+        format!("Update DMG did not report a mount point: {stdout}")
+    })?;
+
+    let result = install_macos_bundle_from_mount(&mount, &current_bundle, parent);
+    let _ = std::process::Command::new("hdiutil")
+        .args(["detach", "-quiet"])
+        .arg(&mount)
+        .status();
+    let _ = std::fs::remove_dir_all(&work);
+    result
+}
+
+#[cfg(target_os = "macos")]
+fn install_macos_bundle_from_mount(
+    mount: &Path,
+    current_bundle: &Path,
+    parent: &Path,
+) -> Result<PathBuf, String> {
+    let source = find_macos_app_in_dir(mount)?;
+    let partial = parent.join(".P99LoginProxy-update.partial.app");
+    if partial.exists() {
+        std::fs::remove_dir_all(&partial).map_err(|error| error.to_string())?;
+    }
+    let ditto = std::process::Command::new("ditto")
+        .arg(&source)
+        .arg(&partial)
+        .status()
+        .map_err(|error| format!("Could not copy updated app: {error}"))?;
+    if !ditto.success() {
+        let _ = std::fs::remove_dir_all(&partial);
+        return Err("Could not copy the updated app out of the DMG.".into());
+    }
+
+    let backup = parent.join(format!(
+        "{}.bak",
+        current_bundle
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("P99 Login Proxy.app")
+    ));
+    if backup.exists() {
+        std::fs::remove_dir_all(&backup).map_err(|error| error.to_string())?;
+    }
+    std::fs::rename(current_bundle, &backup)
+        .map_err(|error| format!("Failed to back up current app: {error}"))?;
+    if let Err(error) = std::fs::rename(&partial, current_bundle) {
+        let _ = std::fs::rename(&backup, current_bundle);
+        let _ = std::fs::remove_dir_all(&partial);
+        return Err(format!("Could not install updated app: {error}"));
+    }
+    Ok(macos_executable_in_bundle(current_bundle))
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn find_macos_app_in_dir(dir: &Path) -> Result<PathBuf, String> {
+    let mut apps = Vec::new();
+    let entries = std::fs::read_dir(dir).map_err(|error| error.to_string())?;
+    for entry in entries {
+        let path = entry.map_err(|error| error.to_string())?.path();
+        if path.extension().and_then(|ext| ext.to_str()) == Some("app") && path.is_dir() {
+            apps.push(path);
+        }
+    }
+    match apps.len() {
+        1 => Ok(apps.remove(0)),
+        0 => Err("Update DMG does not contain an app bundle.".into()),
+        count => Err(format!(
+            "Update DMG contains {count} app bundles; expected exactly one."
         )),
     }
 }
@@ -852,6 +999,59 @@ mod tests {
         assert_eq!(
             select_update_asset(&release).map(|asset| asset.browser_download_url.as_str()),
             Some("zip")
+        );
+    }
+
+    #[test]
+    fn locates_macos_app_bundle_from_executable_path() {
+        let exe = PathBuf::from("/Applications/P99 Login Proxy.app/Contents/MacOS/P99LoginProxy");
+        assert_eq!(
+            macos_app_bundle_from_exe(&exe),
+            Some(PathBuf::from("/Applications/P99 Login Proxy.app"))
+        );
+        assert!(macos_app_bundle_from_exe(Path::new("/tmp/P99LoginProxy")).is_none());
+    }
+
+    #[test]
+    fn parses_hdiutil_mount_point() {
+        let output = "/dev/disk4          \tGUID_partition_scheme          \t\n/dev/disk4s2        \tApple_HFS                      \t/Volumes/P99 Login Proxy\n";
+        assert_eq!(
+            hdiutil_mount_point(output),
+            Some(PathBuf::from("/Volumes/P99 Login Proxy"))
+        );
+    }
+
+    #[test]
+    fn finds_exactly_one_app_bundle_in_dmg_mount() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("P99 Login Proxy.app");
+        std::fs::create_dir(&app).unwrap();
+        assert_eq!(find_macos_app_in_dir(dir.path()).unwrap(), app);
+        std::fs::create_dir(dir.path().join("Other.app")).unwrap();
+        assert!(find_macos_app_in_dir(dir.path()).is_err());
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn selects_exact_macos_dmg_asset() {
+        let release = ParsedRelease {
+            version: Version::parse("2.0.1").unwrap(),
+            body: String::new(),
+            prerelease: false,
+            assets: vec![
+                GitHubAsset {
+                    name: "P99LoginProxy-2.0.1.zip".to_string(),
+                    browser_download_url: "zip".to_string(),
+                },
+                GitHubAsset {
+                    name: "P99LoginProxy-2.0.1-universal.dmg".to_string(),
+                    browser_download_url: "dmg".to_string(),
+                },
+            ],
+        };
+        assert_eq!(
+            select_update_asset(&release).map(|asset| asset.browser_download_url.as_str()),
+            Some("dmg")
         );
     }
 

@@ -33,9 +33,14 @@ Regenerate protocol oracle fixtures:
 ## Platforms
 
 - Windows 10/11 (portable `P99LoginProxy.exe` zip + Python-compatible self-update)
-- Linux x86_64 (manual native build; WebKitGTK required)
+- Linux x86_64 (AppImage; WebKitGTK required)
+- macOS 10.15+ (universal DMG for Apple Silicon and Intel)
 
-Linux can launch `wine eqgame.exe patchme` when Wine is on `PATH`.
+Linux and macOS can launch `wine eqgame.exe patchme` when Wine is on `PATH`.
+
+On macOS, `proxyconfig.ini`, local CSVs, `github_auth.json`, and `proxy.log` live in
+`~/Library/Application Support/P99LoginProxy`. Copy `P99 Login Proxy.app` from the DMG
+into Applications before using in-app updates.
 
 ## Login notes and popups
 
@@ -53,7 +58,8 @@ Built-in popups such as a rejected login or a connection error use the same dial
 
 The topmost window cannot appear over EverQuest running in **exclusive fullscreen**. Run EQ in
 windowed mode (`WindowedMode=TRUE` in `eqclient.ini`) to see it, or alt-tab after
-logging in. On Linux the always-on-top behavior depends on the window manager.
+logging in. On Linux the always-on-top behavior depends on the window manager. On macOS
+the popup is also marked visible on all Spaces.
 
 ## Inventory and spellbook uploads
 
@@ -67,9 +73,10 @@ characters update `local_characters.csv` instead; their spellbooks are not used.
 ## Portable configuration
 
 `proxyconfig.ini`, `local_accounts.csv`, `local_characters.csv`, and `proxy.log` live
-beside the executable. Existing Python INI settings are preserved. Plaintext API tokens
-are migrated to the OS keyring on first launch and removed from the INI. The login DES
-key and IV default to eight zero bytes, matching the game protocol.
+beside the executable on Windows and beside the AppImage on Linux. On macOS they live in
+`~/Library/Application Support/P99LoginProxy`. Existing Python INI settings are preserved.
+Plaintext API tokens are migrated to the OS keyring on first launch and removed from the
+INI. The login DES key and IV default to eight zero bytes, matching the game protocol.
 
 ## Migration
 
