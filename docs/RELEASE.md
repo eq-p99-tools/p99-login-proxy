@@ -7,14 +7,14 @@ to publish it. This guide also covers migration from Python v1.x portable instal
 
 | Branch | Owns | Release tags |
 |--------|------|--------------|
-| `master` | Python v1.x maintenance | `v1.*` only |
-| `rust` | Native v2.x | `v2.*` only |
+| `python` | Python v1.x maintenance | `v1.*` only |
+| `main` | Native v2.x | `v2.*` only |
 
-Tag v2 releases **only** from commits on `origin/rust`. The release workflow refuses
+Tag v2 releases **only** from commits on `origin/main`. The release workflow refuses
 tags that are not contained in that branch so a Python-tree commit cannot accidentally
 publish a native build.
 
-Keep the Python release workflow on `master` unchanged. Each tag runs the workflow
+Keep the Python release workflow on `python` unchanged. Each tag runs the workflow
 from the tagged tree. The shared validator checks the tag and branch ancestry,
 then supplies the source commit and bare version to all platform builds.
 The version stamp updates npm, Cargo and Tauri metadata in the build checkout.
@@ -43,8 +43,8 @@ order on the release no longer matters.
 
 ## Release candidates
 
-1. Push tested native history to `origin/rust`.
-2. Create `v2.<minor>.<patch>-rc.N` (for example `v2.0.1-rc.1`) on a `rust` commit. The dot
+1. Push tested native history to `origin/main`.
+2. Create `v2.<minor>.<patch>-rc.N` (for example `v2.0.1-rc.1`) on a `main` commit. The dot
    matters: semver compares `rc.10` above `rc.9` but `rc10` as text, below `rc9`, so the
    release workflow rejects identifiers that mix letters and digits. The old `v2.0.0-rcN`
    tags all sort below any 2.0.1 release.
@@ -67,7 +67,7 @@ restrict the major version. Use a new tag for every corrected build.
 ## Draft inspection checklist
 
 - [ ] Tag matches `v2.<minor>.<patch>[-prerelease]`, prerelease like `rc.N`
-- [ ] Tagged commit is on `origin/rust`
+- [ ] Tagged commit is on `origin/main`
 - [ ] Draft is marked prerelease when the tag suffix is present
 - [ ] Windows zip, Linux AppImage, macOS DMG, and `SHA256SUMS` assets present with expected names
 - [ ] `sha256sum --check SHA256SUMS` succeeds in the downloaded draft directory

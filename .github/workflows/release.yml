@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   validate-tag:
-    uses: eq-p99-tools/release-workflows/.github/workflows/validate.yml@b76f6a413b516c4320677218b30789c17a4ded99
+    uses: eq-p99-tools/release-workflows/.github/workflows/validate.yml@b700e5decc8e45dd404253e7de36e2d69156e2e1
     permissions:
       contents: read
       actions: read
@@ -239,7 +239,7 @@ jobs:
           chmod 0755 "$exe"
           ln -s /Applications volume/Applications
       - name: Sign and notarize P99 Login Proxy
-        uses: eq-p99-tools/release-workflows/actions/sign-macos@b76f6a413b516c4320677218b30789c17a4ded99
+        uses: eq-p99-tools/release-workflows/actions/sign-macos@b700e5decc8e45dd404253e7de36e2d69156e2e1
         with:
           volume-directory: ${{ github.workspace }}/volume
           app-path: ${{ github.workspace }}/volume/P99 Login Proxy.app
@@ -278,7 +278,7 @@ jobs:
 
   draft:
     needs: [validate-tag, build-windows, build-linux, sign-macos]
-    uses: eq-p99-tools/release-workflows/.github/workflows/draft.yml@b76f6a413b516c4320677218b30789c17a4ded99
+    uses: eq-p99-tools/release-workflows/.github/workflows/draft.yml@b700e5decc8e45dd404253e7de36e2d69156e2e1
     permissions:
       contents: write
       actions: read
