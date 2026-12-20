@@ -134,8 +134,17 @@ fn discovers_eq_directory_when_blank_and_persists() {
     let mut file = ConfigFileV1::default();
     std::env::set_current_dir(&eq_dir).unwrap();
     let discovered = discover_and_persist_eq_directory(&mut file, &config_path).unwrap();
-    assert_eq!(discovered, eq_dir);
-    assert_eq!(file.eq_directory.as_deref(), Some(eq_dir.to_str().unwrap()));
+    // macOS maps `/var` to `/private/var`, so cwd discovery can return the
+    // canonical temp path while TempDir still reports the unresolved one.
+    assert_eq!(
+        discovered.canonicalize().unwrap(),
+        eq_dir.canonicalize().unwrap()
+    );
+    let persisted_dir = PathBuf::from(file.eq_directory.as_deref().unwrap());
+    assert_eq!(
+        persisted_dir.canonicalize().unwrap(),
+        eq_dir.canonicalize().unwrap()
+    );
 
     let persisted = std::fs::read_to_string(&config_path).unwrap();
     assert!(persisted.contains("eq_directory"));
