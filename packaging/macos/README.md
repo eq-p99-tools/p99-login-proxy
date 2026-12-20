@@ -1,25 +1,33 @@
 # macOS packaging notes
 
-- Tagged releases publish `P99LoginProxy-{version}-universal.dmg` beside the Windows zip
-  and Linux AppImage. The DMG contains a universal `.app` for Apple Silicon and Intel.
-- The DMG is uploaded with MIME type `application/x-apple-diskimage`.
-- Copy `P99 Login Proxy.app` into Applications before launching. Config, CSVs, and logs
-  live in `~/Library/Application Support/P99LoginProxy`, not inside the bundle.
-- Native v2 auto-update downloads the universal DMG, verifies `SHA256SUMS`, mounts it,
-  replaces the installed `.app`, and relaunches. Running the app from the mounted DMG
-  is rejected.
-- Release builds are signed with a Developer ID Application certificate and notarized.
-  See [`docs/RELEASE.md`](../../docs/RELEASE.md) for the required GitHub Actions secret
-  names.
-- **Launch EverQuest** uses the same PATH-based `wine eqgame.exe patchme` approach as
-  Linux.
+The release workflow stages `P99LoginProxy-{version}-universal.dmg` in a draft
+alongside the Windows ZIP, Linux AppImage and `SHA256SUMS`. The disk image uses
+`application/x-apple-diskimage` and contains one universal app for Apple Silicon
+and Intel.
 
-Build the DMG with:
+Copy `P99 Login Proxy.app` into Applications before launching. Config, CSVs and
+logs live in `~/Library/Application Support/P99LoginProxy`. Native v2 updates
+verify the DMG against `SHA256SUMS`, mount it, replace the installed app and
+relaunch it. Running from the mounted DMG prevents updates. **Launch EverQuest**
+uses `wine eqgame.exe patchme` when Wine is on PATH.
+
+## Build and verify
+
+The release build creates an unsigned app in
+`target/universal-apple-darwin/release/bundle/macos/` with this command.
 
 ```bash
-rustup target add aarch64-apple-darwin x86_64-apple-darwin
-bash scripts/build-macos-dmg.sh
+bash scripts/build-macos-dmg.sh --bundles app --no-sign
 ```
 
-The bundle lands under `target/universal-apple-darwin/release/bundle/dmg/` before CI
-renames it to the canonical release filename.
+The protected `macos-signing` job uses a fresh runner and the shared signing
+action to sign the app and notarize the DMG. See the [release runbook](../../docs/RELEASE.md)
+for the required environment settings and validation checklist. The signed
+release uses the hardened runtime without custom entitlements.
+
+For local testing only, build an ad hoc disk image under
+`target/universal-apple-darwin/release/bundle/dmg/`.
+
+```bash
+APPLE_SIGNING_IDENTITY=- bash scripts/build-macos-dmg.sh
+```

@@ -1,6 +1,6 @@
 # Linux packaging notes
 
-- Tagged releases publish `P99LoginProxy-{version}-x86_64.AppImage` beside the Windows zip.
+- Tagged builds stage `P99LoginProxy-{version}-x86_64.AppImage` in a draft beside the Windows ZIP, macOS DMG and `SHA256SUMS`.
 - The AppImage is uploaded with MIME type `application/vnd.appimage`, so legacy v1 Windows
   updaters ignore it even on mixed releases.
 - Native v2 Linux auto-update requires launching the AppImage so `$APPIMAGE` is set.

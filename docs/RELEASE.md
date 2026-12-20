@@ -1,7 +1,7 @@
 # Release and migration runbook
 
-This guide covers publishing native v2 releases on the shared GitHub repository and
-helping users migrate from Python v1.x portable installs.
+The tag workflow prepares a draft for manual review. A maintainer decides whether
+to publish it. This guide also covers migration from Python v1.x portable installs.
 
 ## Branch and tag ownership
 
@@ -14,12 +14,18 @@ Tag v2 releases **only** from commits on `origin/rust`. The release workflow ref
 tags that are not contained in that branch so a Python-tree commit cannot accidentally
 publish a native build.
 
-Keep the Python release workflow on `master` unchanged during the RC period. Tags are
-repository-wide, but each workflow runs from the tagged commit’s tree.
+Keep the Python release workflow on `master` unchanged. Each tag runs the workflow
+from the tagged tree. The shared validator checks the tag and branch ancestry,
+then supplies the source commit and bare version to all platform builds.
+The version stamp updates npm, Cargo and Tauri metadata in the build checkout.
+Keep the validator, macOS signing action and draft workflow pinned to the same
+reviewed commit of `eq-p99-tools/release-workflows`.
 
 ## Release assets
 
-Each v2 draft release publishes exactly four downloadable assets:
+The shared draft workflow attests and stages exactly four assets. It takes the
+ZIP, AppImage and DMG from the three platform release artifacts and creates
+`SHA256SUMS` in that order. The unsigned macOS build stays out of the draft.
 
 | Asset | MIME type | Used by |
 |-------|-----------|---------|
@@ -35,7 +41,7 @@ Legacy v1 updaters ignore the AppImage because it is neither named `.zip` nor up
 with a zip-like MIME type. Native v2 updaters select assets by exact filename, so asset
 order on the release no longer matters.
 
-## Prerelease RCs before stable cutover
+## Release candidates
 
 1. Push tested native history to `origin/rust`.
 2. Create `v2.<minor>.<patch>-rc.N` (for example `v2.0.1-rc.1`) on a `rust` commit. The dot
@@ -43,7 +49,7 @@ order on the release no longer matters.
    release workflow rejects identifiers that mix letters and digits. The old `v2.0.0-rcN`
    tags all sort below any 2.0.1 release.
 3. CI creates a **draft** release with the platform assets. Inspect it before publishing.
-4. Confirm:
+4. Confirm the following before publication.
    - GitHub marks the release **prerelease** (tag contains `-`).
    - Windows zip layout is valid.
    - AppImage MIME type is `application/vnd.appimage`.
@@ -52,15 +58,11 @@ order on the release no longer matters.
 5. Publish the draft manually. Opted-in v1 clients (`opt_into_prereleases = True`) can
    then see the RC; ordinary v1.4.2 installs do not.
 
-## Stable v2.0.0 cutover
+## Stable updates
 
-Publish stable `v2.0.0` only after the RC migration matrix passes (see
-[`docs/TESTING.md`](TESTING.md)). Stable publication offers the native executable to
-**all** normal v1.x clients — there is no major-version guard in the updater.
-
-After rollout is healthy, switch the GitHub default branch to `rust` and keep Python on
-a clearly named maintenance branch. Raising roboToald `min_client_version` is optional
-and not required for the updater migration itself.
+Review the [migration matrix](TESTING.md) before a stable update. Normal Python v1.x
+clients can receive a stable native executable because their updater does not
+restrict the major version. Use a new tag for every corrected build.
 
 ## Draft inspection checklist
 
@@ -68,7 +70,9 @@ and not required for the updater migration itself.
 - [ ] Tagged commit is on `origin/rust`
 - [ ] Draft is marked prerelease when the tag suffix is present
 - [ ] Windows zip, Linux AppImage, macOS DMG, and `SHA256SUMS` assets present with expected names
-- [ ] `sha256sum --check SHA256SUMS` succeeds
+- [ ] `sha256sum --check SHA256SUMS` succeeds in the downloaded draft directory
+- [ ] Verify each asset, including `SHA256SUMS`, using `gh attestation verify <file> --repo eq-p99-tools/p99-login-proxy` and review its source commit and trusted workflow
+- [ ] Confirm that the signed DMG installs and launches on Intel and Apple Silicon Macs
 - [ ] Release notes mention WebView2 bootstrap, stable exe, token backup, and rollback
 
 ## Portable update contract
@@ -92,22 +96,34 @@ macOS auto-update downloads `P99LoginProxy-{version}-universal.dmg`, verifies it
 `SHA256SUMS`, mounts the image, replaces the installed `.app` bundle, and relaunches.
 The running app must already live outside the DMG (typically `/Applications`).
 
-## macOS signing secrets
+## macOS signing
 
-The macOS release job signs with a **Developer ID Application** certificate and
-notarizes the DMG. Add these GitHub Actions secrets (names only; do not commit values):
+Protect the GitHub environment `macos-signing` with a reviewer and a deployment
+policy limited to approved native release tags. Set the following names on
+that environment. Do not put values into the repository or job logs.
 
-| Secret | Purpose |
-|--------|---------|
-| `APPLE_CERTIFICATE` | Base64 of the Developer ID Application `.p12` |
-| `APPLE_CERTIFICATE_PASSWORD` | Password used when exporting that `.p12` |
-| `APPLE_TEAM_ID` | Apple Developer Team ID |
-| `APPLE_ID` and `APPLE_PASSWORD` | Apple ID email and app-specific password for notarization |
-| or `APPLE_API_ISSUER`, `APPLE_API_KEY`, `APPLE_API_KEY_PATH` | App Store Connect issuer ID, key ID, and `.p8` private key contents |
+| Setting | Kind | Purpose |
+|---------|------|---------|
+| `MACOS_CERTIFICATE_P12_BASE64` | Secret | Base64 of the Developer ID Application PKCS#12 |
+| `MACOS_CERTIFICATE_PASSWORD` | Secret | Password for that certificate export |
+| `APPLE_API_KEY_P8_BASE64` | Secret | Base64 of the App Store Connect team API private key |
+| `APPLE_API_KEY_ID` | Variable | Team API key ID |
+| `APPLE_API_ISSUER_ID` | Variable | App Store Connect issuer ID |
+| `APPLE_TEAM_ID` | Variable | Expected Apple Developer Team ID |
 
-`APPLE_SIGNING_IDENTITY` is inferred from the imported certificate. The workflow
-generates a throwaway `KEYCHAIN_PASSWORD`. Apple Development and Apple Distribution
-certificates are rejected.
+The build job tests Rust and builds one universal app without Apple credentials.
+A fresh runner downloads only that artifact. It verifies the bundle ID, executable,
+version and both architectures before passing credentials to the pinned signing
+action for that step alone. The action signs with the hardened runtime, notarizes
+the disk image, staples the ticket and runs Gatekeeper checks. The job mounts the
+image read-only and checks the app before handing the DMG to the draft workflow.
+Signing or verification failure blocks the draft. There is no unsigned fallback.
+
+Release signing does not grant custom JIT or unsigned executable memory
+entitlements. Test the installed WebView, tray, Keychain, local networking and
+self-update on both architectures before publication.
+
+## Windows shortcuts
 
 There is no bridge Python release. Users must launch the stable `P99LoginProxy.exe`
 after migration — old Start Menu/desktop shortcuts may still point at
@@ -172,28 +188,29 @@ npm run build
 npm test
 ```
 
-Windows portable build also requires the WebView2 bootstrapper. Use the same pinned
-SHA-256 enforced in `.github/workflows/release.yml`; a changed Microsoft payload must be
-reviewed and deliberately repinned:
+The Windows portable build requires the Microsoft WebView2 bootstrapper. CI
+checks its Microsoft Authenticode signature. Verify it before bundling locally.
 
 ```powershell
 Invoke-WebRequest `
   -Uri "https://go.microsoft.com/fwlink/p/?LinkId=2124703" `
   -OutFile "src-tauri/resources/webview2/MicrosoftEdgeWebview2Setup.exe"
+$sig = Get-AuthenticodeSignature "src-tauri/resources/webview2/MicrosoftEdgeWebview2Setup.exe"
+if ($sig.Status -ne "Valid" -or $sig.SignerCertificate.Subject -notmatch '(^|,\s*)CN=Microsoft Corporation(,|$)') { throw "Invalid Microsoft signature" }
 npm run tauri build -- --target x86_64-pc-windows-msvc --no-bundle
 ```
 
 Linux AppImage build:
 
 ```bash
-npm run tauri build -- --target x86_64-unknown-linux-gnu --config src-tauri/tauri.linux.bundle.json
+bash scripts/build-appimage.sh
 ```
 
-macOS universal DMG build:
+Build the same unsigned universal macOS app as the release workflow.
 
 ```bash
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
-bash scripts/build-macos-dmg.sh
+bash scripts/build-macos-dmg.sh --bundles app --no-sign
 ```
 
 Package and inspect the Windows zip locally:
@@ -206,11 +223,12 @@ Compress-Archive -Path $exe -DestinationPath "P99LoginProxy-$version.zip" -Force
 ```
 
 Automated archive and checksum checks live in the native updater tests. Tagged packaging
-is gated on Rust format/tests/Clippy plus frontend tests/build before either platform is built.
+is gated on Rust format/tests/Clippy plus frontend tests/build before the platform builds.
 
 ## RC migration matrix (manual)
 
-Run on clean Windows 10 and Windows 11 before stable `v2.0.0`:
+Test the Windows steps on clean Windows 10 and Windows 11 systems. Check the
+other platform updaters on their native systems before a stable release.
 
 1. Fresh v1.4.2 portable folder still running `P99LoginProxy-1.4.2.exe`
 2. Previously updated install running stable `P99LoginProxy.exe`
