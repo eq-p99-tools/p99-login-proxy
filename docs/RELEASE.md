@@ -192,6 +192,7 @@ npm run tauri build -- --target x86_64-unknown-linux-gnu --config src-tauri/taur
 macOS universal DMG build:
 
 ```bash
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
 bash scripts/build-macos-dmg.sh
 ```
 

@@ -17,6 +17,7 @@
 Build the DMG with:
 
 ```bash
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
 bash scripts/build-macos-dmg.sh
 ```
 

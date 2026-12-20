@@ -99,6 +99,7 @@ pub fn macos_application_support_dir() -> Option<PathBuf> {
     directories::BaseDirs::new().map(|dirs| dirs.data_dir().join("P99LoginProxy"))
 }
 
+#[cfg(any(test, debug_assertions, not(target_os = "macos")))]
 fn release_config_file_path(
     appimage: Option<PathBuf>,
     current_exe: Option<PathBuf>,
