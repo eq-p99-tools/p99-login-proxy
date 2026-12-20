@@ -98,8 +98,11 @@ The running app must already live outside the DMG (typically `/Applications`).
 
 ## macOS signing
 
-Protect the GitHub environment `macos-signing` with a reviewer and a deployment
-policy limited to approved native release tags. Set the following names on
+Restrict the GitHub environment `macos-signing` to protected `v2.*` tags.
+Only the release owner should be able to create these tags. Block updates
+and deletions. Review the tagged source and workflow pins before pushing.
+Signing runs automatically and publication still requires draft review.
+Set the following names on
 that environment. Do not put values into the repository or job logs.
 
 | Setting | Kind | Purpose |
