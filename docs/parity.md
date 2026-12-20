@@ -23,9 +23,9 @@ The native app matches the Python PySide6 reference for user-visible behavior:
 | Bind address | `0.0.0.0` default | `127.0.0.1` default; non-loopback requires explicit opt-in |
 | TLS | `sso_verify_tls=False` allowed | Verified TLS required in production builds |
 | Secrets | Plaintext INI/CSV | API tokens migrate to the OS credential store and are scrubbed from INI |
-| Config path | CWD-relative `proxyconfig.ini` | Beside the Windows EXE or Linux `$APPIMAGE`, with unknown settings preserved |
+| Config path | CWD-relative `proxyconfig.ini` | Beside the Windows EXE or Linux `$APPIMAGE`; macOS uses `~/Library/Application Support/P99LoginProxy`. Unknown settings preserved |
 | Client endpoint | Any non-upstream sender | Single tracked client; last non-upstream sender wins (Python parity) |
-| Linux EQ launch | Wine `eqgame.exe patchme` | Wine `eqgame.exe patchme` when `wine` is on PATH |
+| Linux/macOS EQ launch | Wine `eqgame.exe patchme` | Wine `eqgame.exe patchme` when `wine` is on PATH |
 | Extras tab | N/A | Secondary EQ path, skip-SSO list, prerelease toggle, auto-add local characters toggle |
 | Updater install | GitHub zip self-update | Exact platform asset/layout, SHA-256 verification, rollback backup, and parent-exit relaunch handshake |
 | Themes | Dark/light checkbox only | Nine named themes + system default; title bar follows palette |

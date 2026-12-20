@@ -111,7 +111,9 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<bool> {
     let _tray = TrayIconBuilder::with_id(TRAY_ID)
         .icon(initial_tray_icon())
         .menu(&menu)
-        .show_menu_on_left_click(false)
+        // macOS menu-bar extras open the menu on click; Windows/Linux keep
+        // left-click as Show and use the menu on right-click.
+        .show_menu_on_left_click(cfg!(target_os = "macos"))
         .tooltip(APP_NAME)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "toggle" => {

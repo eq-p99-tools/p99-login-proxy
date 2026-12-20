@@ -25,9 +25,9 @@ pub use app_version::{version, version_string, window_title, APP_NAME};
 pub use class_translate::resolve_class;
 pub use config::{
     builtin_sso_backends, config_file_path, list_sso_backend_options, load_config,
-    load_config_file, parse_skip_sso_accounts, resolve_sso_api_url, resolve_sso_ca_bundle,
-    save_config_file, sso_report_servers, ConfigFileV1, SsoCaBundleMode, ValidatedConfig,
-    SSO_BACKENDS, SSO_BACKEND_REPORT_SERVERS,
+    load_config_file, macos_application_support_dir, parse_skip_sso_accounts, resolve_sso_api_url,
+    resolve_sso_ca_bundle, save_config_file, sso_report_servers, ConfigFileV1, SsoCaBundleMode,
+    ValidatedConfig, SSO_BACKENDS, SSO_BACKEND_REPORT_SERVERS,
 };
 pub use decision::{CredentialDecision, CredentialRouter};
 pub use eq_config::{
@@ -53,7 +53,7 @@ pub use net_util::split_host_port;
 pub use proxy_mode::ProxyMode;
 pub use proxyconfig_ini::{parse_proxyconfig_ini, scrub_proxyconfig_tokens, write_proxyconfig_ini};
 pub use release::{
-    expected_linux_appimage_asset_name, expected_portable_exe_name,
+    expected_linux_appimage_asset_name, expected_macos_dmg_asset_name, expected_portable_exe_name,
     expected_windows_zip_asset_name, parse_v2_release_tag, release_tag_is_prerelease,
     validate_update_zip, ReleaseTagError,
 };

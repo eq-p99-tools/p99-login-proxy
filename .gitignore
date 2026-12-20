@@ -25,6 +25,7 @@ test-portable/
 P99LoginProxy-*.exe
 P99LoginProxy-*.zip
 *.AppImage
+*.dmg
 
 # Editor directories and files
 .vscode/*

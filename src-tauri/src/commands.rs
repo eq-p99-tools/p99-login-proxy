@@ -18,6 +18,14 @@ pub(crate) fn apply_always_on_top(app: &AppHandle, enabled: bool) {
         if let Err(e) = window.set_always_on_top(enabled) {
             tracing::warn!(enabled, error = %e, "failed to set always_on_top");
         }
+        #[cfg(target_os = "macos")]
+        if let Err(e) = window.set_visible_on_all_workspaces(enabled) {
+            tracing::warn!(
+                enabled,
+                error = %e,
+                "failed to set visible_on_all_workspaces"
+            );
+        }
     }
 }
 

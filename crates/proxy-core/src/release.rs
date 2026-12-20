@@ -63,6 +63,11 @@ pub fn expected_linux_appimage_asset_name(version: &Version) -> String {
     format!("P99LoginProxy-{version}-x86_64.AppImage")
 }
 
+/// GitHub release asset name for the universal macOS DMG.
+pub fn expected_macos_dmg_asset_name(version: &Version) -> String {
+    format!("P99LoginProxy-{version}-universal.dmg")
+}
+
 /// Validate a legacy-compatible update archive before publication.
 pub fn validate_update_zip(zip_bytes: &[u8], version: &Version) -> Result<(), String> {
     let archive = zip::ZipArchive::new(Cursor::new(zip_bytes))
@@ -157,6 +162,10 @@ mod tests {
         assert_eq!(
             expected_linux_appimage_asset_name(&version),
             "P99LoginProxy-2.0.0-rc1-x86_64.AppImage"
+        );
+        assert_eq!(
+            expected_macos_dmg_asset_name(&version),
+            "P99LoginProxy-2.0.0-rc1-universal.dmg"
         );
     }
 

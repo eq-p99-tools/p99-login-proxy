@@ -171,8 +171,138 @@ jobs:
           name: linux-release
           path: P99LoginProxy-*-x86_64.AppImage
 
+  build-macos:
+    needs: [validate-tag, quality]
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - name: Universal macOS targets
+        # rust-toolchain.toml pins 1.99, so add the Intel target on that toolchain.
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: Stamp release version
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          node scripts/stamp-release-version.mjs "$version"
+      - name: Require Apple signing secrets
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_PATH: ${{ secrets.APPLE_API_KEY_PATH }}
+        run: |
+          missing=0
+          for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_TEAM_ID; do
+            if [ -z "${!name}" ]; then
+              echo "Missing required secret: $name" >&2
+              missing=1
+            fi
+          done
+          apple_id_ok=0
+          api_ok=0
+          if [ -n "$APPLE_ID" ] && [ -n "$APPLE_PASSWORD" ]; then
+            apple_id_ok=1
+          fi
+          if [ -n "$APPLE_API_ISSUER" ] && [ -n "$APPLE_API_KEY" ] && [ -n "$APPLE_API_KEY_PATH" ]; then
+            api_ok=1
+          fi
+          if [ "$apple_id_ok" -eq 0 ] && [ "$api_ok" -eq 0 ]; then
+            echo "Notarization requires APPLE_ID + APPLE_PASSWORD, or APPLE_API_ISSUER + APPLE_API_KEY + APPLE_API_KEY_PATH" >&2
+            missing=1
+          fi
+          if [ "$missing" -ne 0 ]; then
+            echo "Add the missing GitHub Actions secrets, then retag. Do not publish an unsigned DMG." >&2
+            exit 1
+          fi
+      - name: Import Developer ID Application certificate
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          KEYCHAIN_PASSWORD="$(openssl rand -base64 32)"
+          echo "KEYCHAIN_PASSWORD=$KEYCHAIN_PASSWORD" >> "$GITHUB_ENV"
+          CERT_PATH="$RUNNER_TEMP/certificate.p12"
+          KEYCHAIN_PATH="$RUNNER_TEMP/build.keychain-db"
+          echo "$APPLE_CERTIFICATE" | base64 --decode > "$CERT_PATH"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security default-keychain -s "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -t 3600 -u "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" -k "$KEYCHAIN_PATH" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          identities="$(security find-identity -v -p codesigning "$KEYCHAIN_PATH")"
+          echo "$identities"
+          if ! echo "$identities" | grep -q "Developer ID Application"; then
+            echo "Certificate must be Developer ID Application, not Apple Development or Apple Distribution." >&2
+            exit 1
+          fi
+          CERT_ID="$(echo "$identities" | grep "Developer ID Application" | head -n1 | awk -F'"' '{print $2}')"
+          if [ -z "$CERT_ID" ]; then
+            echo "Could not infer APPLE_SIGNING_IDENTITY from the imported certificate." >&2
+            exit 1
+          fi
+          echo "APPLE_SIGNING_IDENTITY=$CERT_ID" >> "$GITHUB_ENV"
+          rm -f "$CERT_PATH"
+      - name: Prepare App Store Connect API key
+        env:
+          APPLE_API_KEY_PATH: ${{ secrets.APPLE_API_KEY_PATH }}
+        run: |
+          # GitHub secrets cannot point at a runner path, so APPLE_API_KEY_PATH
+          # stores the .p8 contents. Write them to a file for notarytool.
+          if [ -n "$APPLE_API_KEY_PATH" ]; then
+            key_file="$RUNNER_TEMP/AuthKey.p8"
+            printf '%s\n' "$APPLE_API_KEY_PATH" > "$key_file"
+            echo "APPLE_API_KEY_PATH=$key_file" >> "$GITHUB_ENV"
+          fi
+      - run: npm ci
+      - name: Build signed and notarized universal DMG
+        run: bash scripts/build-macos-dmg.sh
+        env:
+          CI: true
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+      - name: Rename DMG to canonical release name
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          canonical="P99LoginProxy-${version}-universal.dmg"
+          dmg_dir="target/universal-apple-darwin/release/bundle/dmg"
+          if [ ! -d "$dmg_dir" ]; then
+            echo "DMG bundle dir not found: $dmg_dir" >&2
+            find target -name '*.dmg' 2>/dev/null || true
+            exit 1
+          fi
+          dmg="$(find "$dmg_dir" -maxdepth 1 -name '*.dmg' -print -quit)"
+          if [ -z "$dmg" ]; then
+            echo "DMG bundle not found under $dmg_dir" >&2
+            ls -la "$dmg_dir"
+            exit 1
+          fi
+          echo "Renaming '$dmg' -> '$canonical'"
+          cp "$dmg" "$canonical"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-release
+          path: P99LoginProxy-*-universal.dmg
+
   publish:
-    needs: [build-windows, build-linux]
+    needs: [build-windows, build-linux, build-macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -186,13 +316,13 @@ jobs:
       - name: Flatten release artifacts
         run: |
           mkdir -p upload
-          find release-assets -type f \( -name '*.zip' -o -name '*.AppImage' \) -exec cp {} upload/ \;
+          find release-assets -type f \( -name '*.zip' -o -name '*.AppImage' -o -name '*.dmg' \) -exec cp {} upload/ \;
           ls -la upload
       - name: Generate SHA-256 manifest
         working-directory: upload
         run: |
-          sha256sum *.zip *.AppImage > SHA256SUMS
-          test "$(wc -l < SHA256SUMS)" -eq 2
+          sha256sum *.zip *.AppImage *.dmg > SHA256SUMS
+          test "$(wc -l < SHA256SUMS)" -eq 3
           sha256sum --check SHA256SUMS
       - name: Release version
         id: release_version
@@ -221,6 +351,7 @@ jobs:
             case "$name" in
               *.zip) ctype="application/zip" ;;
               *.AppImage) ctype="application/vnd.appimage" ;;
+              *.dmg) ctype="application/x-apple-diskimage" ;;
               SHA256SUMS) ctype="text/plain" ;;
               *) echo "Skipping unknown asset: $name"; continue ;;
             esac
@@ -249,6 +380,9 @@ jobs:
                 ;;
               *.AppImage)
                 expected="application/vnd.appimage"
+                ;;
+              *.dmg)
+                expected="application/x-apple-diskimage"
                 ;;
               SHA256SUMS)
                 expected="text/plain"
