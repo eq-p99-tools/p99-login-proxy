@@ -5,39 +5,37 @@ on:
     tags:
       - "v2.*"
 
+permissions:
+  contents: read
+
+concurrency:
+  group: proxy-release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   validate-tag:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - name: Validate v2 tag and rust branch
-        run: |
-          tag="${{ github.ref_name }}"
-          # Each prerelease identifier is all digits or has no digits (rc.10, not rc10):
-          # semver compares rc10 as text, below rc9.
-          if ! echo "$tag" | grep -Eq '^v2\.[0-9]+\.[0-9]+(-([0-9]+|[A-Za-z-]+)(\.([0-9]+|[A-Za-z-]+))*)?$'; then
-            echo "Release tag must match v2.<minor>.<patch>[-prerelease] with identifiers like rc.1, got: $tag" >&2
-            exit 1
-          fi
-          git fetch origin rust --depth=1
-          git merge-base --is-ancestor "${{ github.sha }}" origin/rust
+    uses: eq-p99-tools/release-workflows/.github/workflows/validate.yml@0f1e8827682cf3eee7ae5ca60bee78bb26f60c17
+    permissions:
+      contents: read
+      actions: read
+    with:
+      app: proxy
 
   quality:
     needs: validate-tag
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.validate-tag.outputs.source }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: "22"
-          cache: npm
-          cache-dependency-path: package-lock.json
+          package-manager-cache: false
       - name: Linux build dependencies
         run: |
           sudo apt-get update
@@ -46,9 +44,9 @@ jobs:
       - name: Rust format
         run: cargo fmt --all -- --check
       - name: Rust tests
-        run: cargo test --workspace
+        run: cargo test --workspace --locked
       - name: Rust Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --locked --all-targets -- -D warnings
       - name: Frontend tests
         run: npm test
       - name: Frontend production build
@@ -56,23 +54,23 @@ jobs:
 
   build-windows:
     needs: [validate-tag, quality]
+    env:
+      RELEASE_VERSION: ${{ needs.validate-tag.outputs.version }}
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.validate-tag.outputs.source }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: x86_64-pc-windows-msvc
-      - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: "22"
-          cache: npm
-          cache-dependency-path: package-lock.json
+          package-manager-cache: false
       - name: Stamp release version
-        shell: pwsh
-        run: |
-          $version = "${{ github.ref_name }}".TrimStart("v")
-          node scripts/stamp-release-version.mjs $version
+        run: node scripts/stamp-release-version.mjs
       - name: Download WebView2 bootstrapper
         shell: pwsh
         run: |
@@ -92,14 +90,14 @@ jobs:
       - name: Package legacy-compatible update zip
         shell: pwsh
         run: |
-          $version = "${{ github.ref_name }}".TrimStart("v")
+          $version = $env:RELEASE_VERSION
           $exe = "P99LoginProxy-$version.exe"
           Copy-Item "target/x86_64-pc-windows-msvc/release/P99LoginProxy.exe" $exe
           Compress-Archive -Path $exe -DestinationPath "P99LoginProxy-$version.zip" -Force
       - name: Validate update archive layout
         shell: pwsh
         run: |
-          $version = "${{ github.ref_name }}".TrimStart("v")
+          $version = $env:RELEASE_VERSION
           $zipPath = "P99LoginProxy-$version.zip"
           $expected = "P99LoginProxy-$version.exe"
           Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -109,35 +107,37 @@ jobs:
               throw "Expected exactly one zip member, found $($zip.Entries.Count)"
             }
             $entry = $zip.Entries[0]
-            if ($entry.FullName -ne $expected) {
+            if ($entry.FullName -cne $expected -or $entry.Length -eq 0) {
               throw "Expected top-level member '$expected', found '$($entry.FullName)'"
             }
           } finally {
             $zip.Dispose()
           }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: windows-release
-          path: P99LoginProxy-*.zip
+          path: P99LoginProxy-${{ env.RELEASE_VERSION }}.zip
+          if-no-files-found: error
 
   build-linux:
     needs: [validate-tag, quality]
+    env:
+      RELEASE_VERSION: ${{ needs.validate-tag.outputs.version }}
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.validate-tag.outputs.source }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: x86_64-unknown-linux-gnu
-      - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: "22"
-          cache: npm
-          cache-dependency-path: package-lock.json
+          package-manager-cache: false
       - name: Stamp release version
-        run: |
-          version="${GITHUB_REF_NAME#v}"
-          node scripts/stamp-release-version.mjs "$version"
+        run: node scripts/stamp-release-version.mjs
       - name: Linux WebKit deps
         run: |
           sudo apt-get update
@@ -149,250 +149,145 @@ jobs:
           CI: true
       - name: Rename AppImage to canonical release name
         run: |
-          version="${GITHUB_REF_NAME#v}"
-          canonical="P99LoginProxy-${version}-x86_64.AppImage"
-          appimage_dir="target/x86_64-unknown-linux-gnu/release/bundle/appimage"
-          if [ ! -d "$appimage_dir" ]; then
-            echo "AppImage bundle dir not found: $appimage_dir" >&2
-            find target -name '*.AppImage' 2>/dev/null || true
+          set -euo pipefail
+          shopt -s nullglob
+          images=(target/x86_64-unknown-linux-gnu/release/bundle/appimage/*.AppImage)
+          if (( ${#images[@]} != 1 )) || [[ ! -s "${images[0]}" || -L "${images[0]}" ]]; then
+            echo "Expected one regular, nonempty AppImage" >&2
             exit 1
           fi
-          appimage="$(find "$appimage_dir" -maxdepth 1 -name '*.AppImage' -print -quit)"
-          if [ -z "$appimage" ]; then
-            echo "AppImage bundle not found under $appimage_dir" >&2
-            ls -la "$appimage_dir"
-            exit 1
-          fi
-          echo "Renaming '$appimage' -> '$canonical'"
-          cp "$appimage" "$canonical"
-          chmod +x "$canonical"
-      - uses: actions/upload-artifact@v4
+          install -m 0755 "${images[0]}" "P99LoginProxy-${RELEASE_VERSION}-x86_64.AppImage"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: linux-release
-          path: P99LoginProxy-*-x86_64.AppImage
+          path: P99LoginProxy-${{ env.RELEASE_VERSION }}-x86_64.AppImage
+          if-no-files-found: error
 
   build-macos:
     needs: [validate-tag, quality]
+    env:
+      RELEASE_VERSION: ${{ needs.validate-tag.outputs.version }}
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.validate-tag.outputs.source }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
-      - name: Universal macOS targets
-        # rust-toolchain.toml pins 1.99, so add the Intel target on that toolchain.
-        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
-      - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: "22"
-          cache: npm
-          cache-dependency-path: package-lock.json
+          package-manager-cache: false
+      - name: Test the pinned Rust toolchain on macOS
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          cargo test --workspace --locked
       - name: Stamp release version
-        run: |
-          version="${GITHUB_REF_NAME#v}"
-          node scripts/stamp-release-version.mjs "$version"
-      - name: Require Apple signing secrets
-        env:
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
-          APPLE_API_KEY_PATH: ${{ secrets.APPLE_API_KEY_PATH }}
-        run: |
-          missing=0
-          for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_TEAM_ID; do
-            if [ -z "${!name}" ]; then
-              echo "Missing required secret: $name" >&2
-              missing=1
-            fi
-          done
-          apple_id_ok=0
-          api_ok=0
-          if [ -n "$APPLE_ID" ] && [ -n "$APPLE_PASSWORD" ]; then
-            apple_id_ok=1
-          fi
-          if [ -n "$APPLE_API_ISSUER" ] && [ -n "$APPLE_API_KEY" ] && [ -n "$APPLE_API_KEY_PATH" ]; then
-            api_ok=1
-          fi
-          if [ "$apple_id_ok" -eq 0 ] && [ "$api_ok" -eq 0 ]; then
-            echo "Notarization requires APPLE_ID + APPLE_PASSWORD, or APPLE_API_ISSUER + APPLE_API_KEY + APPLE_API_KEY_PATH" >&2
-            missing=1
-          fi
-          if [ "$missing" -ne 0 ]; then
-            echo "Add the missing GitHub Actions secrets, then retag. Do not publish an unsigned DMG." >&2
-            exit 1
-          fi
-      - name: Import Developer ID Application certificate
-        env:
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-        run: |
-          KEYCHAIN_PASSWORD="$(openssl rand -base64 32)"
-          echo "KEYCHAIN_PASSWORD=$KEYCHAIN_PASSWORD" >> "$GITHUB_ENV"
-          CERT_PATH="$RUNNER_TEMP/certificate.p12"
-          KEYCHAIN_PATH="$RUNNER_TEMP/build.keychain-db"
-          echo "$APPLE_CERTIFICATE" | base64 --decode > "$CERT_PATH"
-          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
-          security default-keychain -s "$KEYCHAIN_PATH"
-          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
-          security set-keychain-settings -t 3600 -u "$KEYCHAIN_PATH"
-          security import "$CERT_PATH" -k "$KEYCHAIN_PATH" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
-          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
-          identities="$(security find-identity -v -p codesigning "$KEYCHAIN_PATH")"
-          echo "$identities"
-          if ! echo "$identities" | grep -q "Developer ID Application"; then
-            echo "Certificate must be Developer ID Application, not Apple Development or Apple Distribution." >&2
-            exit 1
-          fi
-          CERT_ID="$(echo "$identities" | grep "Developer ID Application" | head -n1 | awk -F'"' '{print $2}')"
-          if [ -z "$CERT_ID" ]; then
-            echo "Could not infer APPLE_SIGNING_IDENTITY from the imported certificate." >&2
-            exit 1
-          fi
-          echo "APPLE_SIGNING_IDENTITY=$CERT_ID" >> "$GITHUB_ENV"
-          rm -f "$CERT_PATH"
-      - name: Prepare App Store Connect API key
-        env:
-          APPLE_API_KEY_PATH: ${{ secrets.APPLE_API_KEY_PATH }}
-        run: |
-          # GitHub secrets cannot point at a runner path, so APPLE_API_KEY_PATH
-          # stores the .p8 contents. Write them to a file for notarytool.
-          if [ -n "$APPLE_API_KEY_PATH" ]; then
-            key_file="$RUNNER_TEMP/AuthKey.p8"
-            printf '%s\n' "$APPLE_API_KEY_PATH" > "$key_file"
-            echo "APPLE_API_KEY_PATH=$key_file" >> "$GITHUB_ENV"
-          fi
+        run: node scripts/stamp-release-version.mjs
       - run: npm ci
-      - name: Build signed and notarized universal DMG
-        run: bash scripts/build-macos-dmg.sh
+      - name: Build the unsigned universal Tauri app
+        run: bash scripts/build-macos-dmg.sh --bundles app --no-sign
         env:
-          CI: true
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
-      - name: Rename DMG to canonical release name
+          CI: "true"
+      - name: Check the unsigned app layout
+        shell: bash
         run: |
-          version="${GITHUB_REF_NAME#v}"
-          canonical="P99LoginProxy-${version}-universal.dmg"
-          dmg_dir="target/universal-apple-darwin/release/bundle/dmg"
-          if [ ! -d "$dmg_dir" ]; then
-            echo "DMG bundle dir not found: $dmg_dir" >&2
-            find target -name '*.dmg' 2>/dev/null || true
-            exit 1
-          fi
-          dmg="$(find "$dmg_dir" -maxdepth 1 -name '*.dmg' -print -quit)"
-          if [ -z "$dmg" ]; then
-            echo "DMG bundle not found under $dmg_dir" >&2
-            ls -la "$dmg_dir"
-            exit 1
-          fi
-          echo "Renaming '$dmg' -> '$canonical'"
-          cp "$dmg" "$canonical"
-      - uses: actions/upload-artifact@v4
+          set -euo pipefail
+          app="target/universal-apple-darwin/release/bundle/macos/P99 Login Proxy.app"
+          [[ -d "$app" && ! -L "$app" ]]
+          [[ -z "$(find "$app" -type l -print)" ]]
+          [[ -x "$app/Contents/MacOS/P99LoginProxy" ]]
+          lipo "$app/Contents/MacOS/P99LoginProxy" -verify_arch arm64 x86_64
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: unsigned-proxy-macos
+          path: target/universal-apple-darwin/release/bundle/macos/P99 Login Proxy.app
+          if-no-files-found: error
+          retention-days: 1
+
+  sign-macos:
+    needs: [validate-tag, build-macos]
+    runs-on: macos-latest
+    environment: macos-signing
+    permissions:
+      actions: read
+      contents: read
+    env:
+      RELEASE_VERSION: ${{ needs.validate-tag.outputs.version }}
+    steps:
+      # Fresh runner. Never check out repository code or run the app here.
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: unsigned-proxy-macos
+          path: volume/P99 Login Proxy.app
+      - name: Check bundle identity and restore the main executable mode
+        shell: bash
+        run: |
+          set -euo pipefail
+          app="volume/P99 Login Proxy.app"
+          plist="$app/Contents/Info.plist"
+          exe="$app/Contents/MacOS/P99LoginProxy"
+          [[ -z "$(find volume -type l -print)" ]]
+          [[ -f "$exe" && -s "$exe" && -f "$plist" ]]
+          [[ "$(find "$app/Contents/MacOS" -type f -print)" == "$exe" ]]
+          [[ "$(plutil -extract CFBundleIdentifier raw -o - "$plist")" == com.p99loginproxy.app ]]
+          [[ "$(plutil -extract CFBundleExecutable raw -o - "$plist")" == P99LoginProxy ]]
+          [[ "$(plutil -extract CFBundleShortVersionString raw -o - "$plist")" == "$RELEASE_VERSION" ]]
+          lipo "$exe" -verify_arch arm64 x86_64
+          chmod 0755 "$exe"
+          ln -s /Applications volume/Applications
+      - name: Sign and notarize P99 Login Proxy
+        uses: eq-p99-tools/release-workflows/actions/sign-macos@0f1e8827682cf3eee7ae5ca60bee78bb26f60c17
+        with:
+          volume-directory: ${{ github.workspace }}/volume
+          app-path: ${{ github.workspace }}/volume/P99 Login Proxy.app
+          volume-name: P99 Login Proxy
+          output-dmg: ${{ github.workspace }}/P99LoginProxy-${{ env.RELEASE_VERSION }}-universal.dmg
+          expected-team-id: ${{ vars.APPLE_TEAM_ID }}
+          entitlements: |
+            [
+              "com.apple.security.cs.allow-jit",
+              "com.apple.security.cs.allow-unsigned-executable-memory"
+            ]
+        env:
+          MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+          APPLE_API_KEY_ID: ${{ vars.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ vars.APPLE_API_ISSUER_ID }}
+      - name: Verify the mounted app and stapled disk image
+        shell: bash
+        run: |
+          set -euo pipefail
+          dmg="P99LoginProxy-${RELEASE_VERSION}-universal.dmg"
+          [[ -s "$dmg" && ! -L "$dmg" ]]
+          xcrun stapler validate "$dmg"
+          mount=$(mktemp -d "$RUNNER_TEMP/proxy-check.XXXXXXXX")
+          hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$mount" "$dmg"
+          trap 'hdiutil detach "$mount"' EXIT
+          apps=("$mount"/*.app)
+          app="$mount/P99 Login Proxy.app"
+          [[ ${#apps[@]} == 1 && "${apps[0]}" == "$app" && ! -L "$app" ]]
+          [[ "$(readlink "$mount/Applications")" == /Applications ]]
+          codesign --verify --deep --strict --all-architectures "$app"
+          lipo "$app/Contents/MacOS/P99LoginProxy" -verify_arch arm64 x86_64
+          cmp "volume/P99 Login Proxy.app/Contents/MacOS/P99LoginProxy" "$app/Contents/MacOS/P99LoginProxy"
+          cmp "volume/P99 Login Proxy.app/Contents/Info.plist" "$app/Contents/Info.plist"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: macos-release
-          path: P99LoginProxy-*-universal.dmg
+          path: P99LoginProxy-${{ env.RELEASE_VERSION }}-universal.dmg
+          if-no-files-found: error
 
-  publish:
-    needs: [build-windows, build-linux, build-macos]
-    runs-on: ubuntu-latest
+  draft:
+    needs: [validate-tag, build-windows, build-linux, sign-macos]
+    uses: eq-p99-tools/release-workflows/.github/workflows/draft.yml@0f1e8827682cf3eee7ae5ca60bee78bb26f60c17
     permissions:
       contents: write
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: actions/download-artifact@v4
-        with:
-          path: release-assets
-      - name: Flatten release artifacts
-        run: |
-          mkdir -p upload
-          find release-assets -type f \( -name '*.zip' -o -name '*.AppImage' -o -name '*.dmg' \) -exec cp {} upload/ \;
-          ls -la upload
-      - name: Generate SHA-256 manifest
-        working-directory: upload
-        run: |
-          sha256sum *.zip *.AppImage *.dmg > SHA256SUMS
-          test "$(wc -l < SHA256SUMS)" -eq 3
-          sha256sum --check SHA256SUMS
-      - name: Release version
-        id: release_version
-        run: echo "number=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
-      - name: Create draft release
-        id: release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ github.ref_name }}
-          name: ${{ steps.release_version.outputs.number }}
-          draft: true
-          prerelease: ${{ contains(github.ref_name, '-') }}
-          generate_release_notes: true
-      - name: Upload release assets with explicit MIME types
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          upload_url="${{ steps.release.outputs.upload_url }}"
-          upload_url="${upload_url%\{*}"
-          if [ -z "$upload_url" ]; then
-            echo "Release upload URL missing from create step" >&2
-            exit 1
-          fi
-          for file in upload/*; do
-            name="$(basename "$file")"
-            case "$name" in
-              *.zip) ctype="application/zip" ;;
-              *.AppImage) ctype="application/vnd.appimage" ;;
-              *.dmg) ctype="application/x-apple-diskimage" ;;
-              SHA256SUMS) ctype="text/plain" ;;
-              *) echo "Skipping unknown asset: $name"; continue ;;
-            esac
-            echo "Uploading $name as $ctype"
-            curl -sfL \
-              -X POST \
-              -H "Authorization: Bearer ${GH_TOKEN}" \
-              -H "Accept: application/vnd.github+json" \
-              -H "Content-Type: ${ctype}" \
-              --data-binary @"${file}" \
-              "${upload_url}?name=${name}"
-          done
-      - name: Verify release asset MIME types
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          release_id="${{ steps.release.outputs.id }}"
-          if [ -z "$release_id" ]; then
-            echo "Release id missing from create step" >&2
-            exit 1
-          fi
-          gh api "repos/${{ github.repository }}/releases/${release_id}/assets" --paginate --jq '.[] | [.id,.name,.content_type] | @tsv' | while IFS=$'\t' read -r asset_id name content_type; do
-            case "$name" in
-              *.zip)
-                expected="application/zip"
-                ;;
-              *.AppImage)
-                expected="application/vnd.appimage"
-                ;;
-              *.dmg)
-                expected="application/x-apple-diskimage"
-                ;;
-              SHA256SUMS)
-                expected="text/plain"
-                ;;
-              *)
-                continue
-                ;;
-            esac
-            if [ "$content_type" != "$expected" ]; then
-              echo "Asset $name has content_type=$content_type; expected $expected" >&2
-              exit 1
-            fi
-          done
+      actions: read
+      id-token: write
+      attestations: write
+    with:
+      app: proxy

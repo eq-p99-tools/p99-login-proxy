@@ -12,4 +12,4 @@
 
 ## Backends
 
-The schema and fixtures live only here; backends link to them rather than copying them. [roboToald](https://github.com/eq-p99-tools/roboToald), the reference backend, validates the fixtures and its live `full_state` / `delta` output against the schema in `tests/test_ws_protocol_schema.py`, loading them from a checkout of this repo (`P99_LOGIN_PROXY_DIR`, or a sibling `p99-login-proxy` directory). Its CI checks out the `rust` branch for that, so a wire change merged here is picked up there on its next run.
+The schema and fixtures live only here; backends link to them rather than copying them. [roboToald](https://github.com/eq-p99-tools/roboToald), the reference backend, validates the fixtures and its live `full_state` / `delta` output against the schema in `tests/test_ws_protocol_schema.py`, loading them from a checkout of this repo (`P99_LOGIN_PROXY_DIR`, or a sibling `p99-login-proxy` directory). Its CI checks out the `main` branch for that, so a wire change merged here is picked up there on its next run.

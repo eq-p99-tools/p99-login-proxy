@@ -840,7 +840,7 @@ The SSO name cache is built from `full_state` and kept current by `delta`:
 |---|---|
 | Q1 | No protocol version field. Compatibility is additive JSON plus `client_version` / guild minimum version only. |
 | Q2 | `owned`/`shared` are not field-diffed; ownership flips may not reach clients until another field changes or they reconnect. |
-| Q3 | The proxy does not validate messages against the schema at runtime; CI in this repo checks its typed messages against the fixtures and schema, and roboToald checks its live output against them from a checkout of this repo (`rust` branch in its CI). |
+| Q3 | The proxy does not validate messages against the schema at runtime; CI in this repo checks its typed messages against the fixtures and schema, and roboToald checks its live output against them from a checkout of this repo (`main` branch in its CI). |
 | Q4 | Rate-limit defaults (10 per 30 min) are deployment config and may be overridden. |
 | Q5 | HTTP `X-Forwarded-For` trust depends on the deployment's reverse proxy configuration. |
 | Q6 | Guild multi-tenancy, Discord readiness (4004) and audit retention are reference architecture; a single-tenant backend MAY stub them (for example, never send 4004) if it still speaks the wire. |
