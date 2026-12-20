@@ -122,9 +122,13 @@ the disk image, staples the ticket and runs Gatekeeper checks. The job mounts th
 image read-only and checks the app before handing the DMG to the draft workflow.
 Signing or verification failure blocks the draft. There is no unsigned fallback.
 
-Release signing does not grant custom JIT or unsigned executable memory
-entitlements. Test the installed WebView, tray, Keychain, local networking and
-self-update on both architectures before publication.
+The release workflow explicitly requests `com.apple.security.cs.allow-jit`
+and `com.apple.security.cs.allow-unsigned-executable-memory` for the main
+proxy app. These exceptions relax hardened runtime memory restrictions.
+The shared action verifies the exact list on both CPU architectures.
+The release does not request App Sandbox network entitlements.
+Test the installed WebView, tray, Keychain, local networking and self-update
+on both architectures before publication.
 
 ## Windows shortcuts
 

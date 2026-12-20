@@ -23,7 +23,9 @@ bash scripts/build-macos-dmg.sh --bundles app --no-sign
 The protected `macos-signing` job uses a fresh runner and the shared signing
 action to sign the app and notarize the DMG. See the [release runbook](../../docs/RELEASE.md)
 for the required environment settings and validation checklist. The signed
-release uses the hardened runtime without custom entitlements.
+release uses the hardened runtime with the JIT and unsigned executable
+memory exceptions declared in the release workflow. The shared signer
+checks the resulting entitlements on both architectures.
 
 For local testing only, build an ad hoc disk image under
 `target/universal-apple-darwin/release/bundle/dmg/`.

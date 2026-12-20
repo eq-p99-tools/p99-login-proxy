@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   validate-tag:
-    uses: eq-p99-tools/release-workflows/.github/workflows/validate.yml@ff2ff61636d8fcbfac66ff233778c2315842087b
+    uses: eq-p99-tools/release-workflows/.github/workflows/validate.yml@0f1e8827682cf3eee7ae5ca60bee78bb26f60c17
     permissions:
       contents: read
       actions: read
@@ -239,13 +239,18 @@ jobs:
           chmod 0755 "$exe"
           ln -s /Applications volume/Applications
       - name: Sign and notarize P99 Login Proxy
-        uses: eq-p99-tools/release-workflows/actions/sign-macos@ff2ff61636d8fcbfac66ff233778c2315842087b
+        uses: eq-p99-tools/release-workflows/actions/sign-macos@0f1e8827682cf3eee7ae5ca60bee78bb26f60c17
         with:
           volume-directory: ${{ github.workspace }}/volume
           app-path: ${{ github.workspace }}/volume/P99 Login Proxy.app
           volume-name: P99 Login Proxy
           output-dmg: ${{ github.workspace }}/P99LoginProxy-${{ env.RELEASE_VERSION }}-universal.dmg
           expected-team-id: ${{ vars.APPLE_TEAM_ID }}
+          entitlements: |
+            [
+              "com.apple.security.cs.allow-jit",
+              "com.apple.security.cs.allow-unsigned-executable-memory"
+            ]
         env:
           MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
           MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
@@ -278,7 +283,7 @@ jobs:
 
   draft:
     needs: [validate-tag, build-windows, build-linux, sign-macos]
-    uses: eq-p99-tools/release-workflows/.github/workflows/draft.yml@ff2ff61636d8fcbfac66ff233778c2315842087b
+    uses: eq-p99-tools/release-workflows/.github/workflows/draft.yml@0f1e8827682cf3eee7ae5ca60bee78bb26f60c17
     permissions:
       contents: write
       actions: read
