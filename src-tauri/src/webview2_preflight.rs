@@ -61,6 +61,7 @@ fn run_embedded_bootstrapper() -> Result<(), String> {
     }
 
     let status = Command::new(&installer)
+        .stdin(std::process::Stdio::null())
         .arg("/silent")
         .arg("/install")
         .creation_flags(CREATE_NO_WINDOW)
