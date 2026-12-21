@@ -3,43 +3,38 @@ name: build
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build-matrix:
     strategy:
       fail-fast: false
       matrix:
+        os: >-
+          ${{ fromJSON(vars.ENABLE_MACOS == 'true' &&
+              '["windows-latest","ubuntu-24.04","macos-latest"]' ||
+              '["windows-latest","ubuntu-24.04"]') }}
         include:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
           - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
-          - os: macos-latest
-            target: universal-apple-darwin
     runs-on: ${{ matrix.os }}
-    defaults:
-      run:
-        working-directory: .
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
+      - uses: eq-p99-tools/release-workflows/actions/rust-ci@9fcf8eec392f8eac216467157c7f96d144c7dd6b
+        with:
+          toolchain: file
           targets: ${{ matrix.os == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || matrix.target }}
-      - name: Universal macOS targets
-        if: runner.os == 'macOS'
-        # rust-toolchain.toml pins 1.99, so add the Intel target on that toolchain.
-        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
-      - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v7
+      - uses: eq-p99-tools/release-workflows/actions/tauri-checks@9fcf8eec392f8eac216467157c7f96d144c7dd6b
         with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: package-lock.json
-      - name: Linux WebKit deps
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
-      - run: npm ci
+          dependencies-only: 'true'
+      - uses: eq-p99-tools/release-workflows/actions/tauri-frontend@9fcf8eec392f8eac216467157c7f96d144c7dd6b
+        with:
+          manager: npm
       - name: Build
         if: runner.os != 'macOS'
         run: npm run tauri build -- --target ${{ matrix.target }}

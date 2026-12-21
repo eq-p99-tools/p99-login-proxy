@@ -18,20 +18,23 @@ Keep the Python release workflow on `python` unchanged. Each tag runs the workfl
 from the tagged tree. The shared validator checks the tag and branch ancestry,
 then supplies the source commit and bare version to all platform builds.
 The version stamp updates npm, Cargo and Tauri metadata in the build checkout.
-Keep the validator, both signing actions and draft workflow pinned to the same
-reviewed commit of `eq-p99-tools/release-workflows`.
+Pin the shared Tauri release workflow to one reviewed commit. It uses the same
+revision for validation, isolated signing jobs, attestations and draft creation.
 
 ## Release assets
 
-The shared draft workflow attests and stages exactly four assets. It takes the
-ZIP, AppImage and DMG from the three platform release artifacts and creates
-`SHA256SUMS` in that order. The unsigned macOS build stays out of the draft.
+By default the shared draft workflow attests and stages the Windows ZIP,
+Linux AppImage and `SHA256SUMS`. Set the GitHub Actions repository variable
+`ENABLE_MACOS` to `true` before starting a run to include macOS in CI, manual
+builds and tagged releases. When enabled, a signed and notarized DMG is
+required for the draft. The checksum file lists the ZIP, AppImage and then
+the DMG when present. The unsigned macOS build stays out of the draft.
 
 | Asset | MIME type | Used by |
 |-------|-----------|---------|
 | `P99LoginProxy-{version}.zip` | `application/zip` | Windows portable updater (v1 + v2) |
 | `P99LoginProxy-{version}-x86_64.AppImage` | `application/vnd.appimage` | Linux AppImage users/updater |
-| `P99LoginProxy-{version}-universal.dmg` | `application/x-apple-diskimage` | macOS users/updater (Apple Silicon and Intel) |
+| `P99LoginProxy-{version}-universal.dmg` | `application/x-apple-diskimage` | macOS users/updater when enabled (Apple Silicon and Intel) |
 | `SHA256SUMS` | `text/plain` | Native v2 artifact verification |
 
 The zip contains exactly one top-level member: `P99LoginProxy-{version}.exe`. Native
@@ -53,8 +56,8 @@ order on the release no longer matters.
    - GitHub marks the release **prerelease** (tag contains `-`).
    - Windows zip layout is valid.
    - AppImage MIME type is `application/vnd.appimage`.
-   - DMG MIME type is `application/x-apple-diskimage`.
-   - `SHA256SUMS` contains and verifies the zip, AppImage, and DMG.
+   - When macOS is enabled, the DMG MIME type is `application/x-apple-diskimage`.
+   - `SHA256SUMS` contains and verifies every enabled platform package.
 5. Publish the draft manually. Opted-in v1 clients (`opt_into_prereleases = True`) can
    then see the RC; ordinary v1.4.2 installs do not.
 
@@ -69,10 +72,10 @@ restrict the major version. Use a new tag for every corrected build.
 - [ ] Tag matches `v2.<minor>.<patch>[-prerelease]`, prerelease like `rc.N`
 - [ ] Tagged commit is on `origin/main`
 - [ ] Draft is marked prerelease when the tag suffix is present
-- [ ] Windows zip, Linux AppImage, macOS DMG, and `SHA256SUMS` assets present with expected names
+- [ ] Windows ZIP, Linux AppImage, `SHA256SUMS` and the macOS DMG when enabled have the expected names
 - [ ] `sha256sum --check SHA256SUMS` succeeds in the downloaded draft directory
 - [ ] Verify each asset, including `SHA256SUMS`, using `gh attestation verify <file> --repo eq-p99-tools/p99-login-proxy` and review its source commit and trusted workflow
-- [ ] Confirm that the signed DMG installs and launches on Intel and Apple Silicon Macs
+- [ ] When macOS is enabled, confirm the signed DMG installs and launches on Intel and Apple Silicon Macs
 - [ ] Release notes mention WebView2 bootstrap, stable exe, token backup, and rollback
 
 ## Portable update contract
@@ -99,7 +102,7 @@ The running app must already live outside the DMG (typically `/Applications`).
 ## Windows signing
 
 Restrict the `windows-signing` environment to protected `v2.*` tags.
-Configure its six [Azure signing variables](https://github.com/eq-p99-tools/release-workflows/tree/698de043d611160ec7d9bcbc06d99c792ffc7acf/actions/sign-windows)
+Configure its six [Azure signing variables](https://github.com/eq-p99-tools/release-workflows/tree/9fcf8eec392f8eac216467157c7f96d144c7dd6b/actions/sign-windows)
 and bind a dedicated GitHub OIDC identity to this environment. Limit Azure
 signing rights to the intended Public Trust profile.
 
@@ -113,7 +116,7 @@ of the Microsoft signature on the WebView2 bootstrapper.
 
 ## macOS signing
 
-Restrict the GitHub environment `macos-signing` to protected `v2.*` tags.
+Before enabling `ENABLE_MACOS`, restrict the GitHub environment `macos-signing` to protected `v2.*` tags.
 Only the release owner should be able to create these tags. Block updates
 and deletions. Review the tagged source and workflow pins before pushing.
 Signing runs automatically and publication still requires draft review.

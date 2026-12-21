@@ -5,25 +5,22 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   rust:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Linux WebKit deps
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
-      - name: Formatting
-        run: cargo fmt --all -- --check
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: Tests
-        run: cargo test --workspace
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: eq-p99-tools/release-workflows/actions/rust-ci@9fcf8eec392f8eac216467157c7f96d144c7dd6b
+        with:
+          toolchain: file
+      - uses: eq-p99-tools/release-workflows/actions/tauri-checks@9fcf8eec392f8eac216467157c7f96d144c7dd6b
       - name: Workspace check
-        run: cargo check --workspace
+        run: cargo check --workspace --locked
 
   frontend:
     runs-on: ubuntu-latest
@@ -31,35 +28,32 @@ jobs:
       run:
         working-directory: .
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: package-lock.json
-      - run: npm ci
-      - run: npm run build
-      - run: npm test
+          persist-credentials: false
+      - uses: eq-p99-tools/release-workflows/actions/tauri-frontend@9fcf8eec392f8eac216467157c7f96d144c7dd6b
+        with:
+          manager: npm
+          check: 'true'
 
   macos:
+    if: vars.ENABLE_MACOS == 'true'
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
+          persist-credentials: false
+      - uses: eq-p99-tools/release-workflows/actions/rust-ci@9fcf8eec392f8eac216467157c7f96d144c7dd6b
+        with:
+          toolchain: file
       - name: Universal macOS targets
         # rust-toolchain.toml pins 1.99, so add the Intel target on that toolchain.
         run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
-      - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v7
+      - uses: eq-p99-tools/release-workflows/actions/tauri-frontend@9fcf8eec392f8eac216467157c7f96d144c7dd6b
         with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: package-lock.json
+          manager: npm
       - name: Rust tests
-        run: cargo test --workspace
-      - run: npm ci
+        run: cargo test --workspace --locked
       - name: Universal macOS DMG
         run: bash scripts/build-macos-dmg.sh
         env:

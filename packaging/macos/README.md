@@ -1,6 +1,8 @@
 # macOS packaging notes
 
-The release workflow stages `P99LoginProxy-{version}-universal.dmg` in a draft
+macOS jobs are off by default. Set the GitHub Actions repository variable
+`ENABLE_MACOS` to `true` to enable them for CI and releases.
+The enabled release workflow stages `P99LoginProxy-{version}-universal.dmg` in a draft
 alongside the Windows ZIP, Linux AppImage and `SHA256SUMS`. The disk image uses
 `application/x-apple-diskimage` and contains one universal app for Apple Silicon
 and Intel.
