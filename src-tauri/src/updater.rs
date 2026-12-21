@@ -95,6 +95,7 @@ pub fn spawn_update_relaunch(executable: &Path) -> Result<File, String> {
     fs2::FileExt::lock_exclusive(&file)
         .map_err(|error| format!("Could not lock update relaunch marker: {error}"))?;
     if let Err(error) = std::process::Command::new(executable)
+        .stdin(std::process::Stdio::null())
         .arg(WAIT_FOR_UPDATE_LOCK_ARG)
         .arg(&lock_path)
         .spawn()
@@ -839,6 +840,7 @@ fn replace_macos_app(dmg_bytes: &[u8]) -> Result<PathBuf, String> {
     let stdout = String::from_utf8_lossy(&attach.stdout);
     let mount = hdiutil_mount_point(&stdout).ok_or_else(|| {
         let _ = std::process::Command::new("hdiutil")
+            .stdin(std::process::Stdio::null())
             .args(["detach", "-quiet"])
             .arg(&dmg_path)
             .status();
@@ -847,6 +849,7 @@ fn replace_macos_app(dmg_bytes: &[u8]) -> Result<PathBuf, String> {
 
     let result = install_macos_bundle_from_mount(&mount, &current_bundle, parent);
     let _ = std::process::Command::new("hdiutil")
+        .stdin(std::process::Stdio::null())
         .args(["detach", "-quiet"])
         .arg(&mount)
         .status();
@@ -866,6 +869,7 @@ fn install_macos_bundle_from_mount(
         std::fs::remove_dir_all(&partial).map_err(|error| error.to_string())?;
     }
     let ditto = std::process::Command::new("ditto")
+        .stdin(std::process::Stdio::null())
         .arg(&source)
         .arg(&partial)
         .status()

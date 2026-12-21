@@ -1,5 +1,6 @@
 mod commands;
 mod icons;
+mod launcher;
 mod logging;
 mod modals;
 mod notifications;
@@ -78,6 +79,10 @@ fn apply_main_window_title(app: &tauri::AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    run_with_launcher_control(None);
+}
+
+pub fn run_with_launcher_control(control: Option<std::ffi::OsString>) {
     let log_store = LogStore::new();
     let log_paths = init_logging(log_store.clone());
     let app_state = AppState::new(log_store, log_paths.file);
@@ -96,9 +101,10 @@ pub fn run() {
                 .build(),
         )
         .manage(app_state)
-        .setup(|app| {
+        .setup(move |app| {
             apply_main_window_title(app.handle());
-            if !launched_in_background() {
+            let background = launched_in_background();
+            if !background {
                 let _ = commands::show_window(app.handle().clone());
             }
             let tray_ok = setup_tray(app.handle()).unwrap_or(false);
@@ -140,6 +146,17 @@ pub fn run() {
 
             if let Some(state) = app.try_state::<AppState>() {
                 resume::spawn_resume_monitor(state.supervisor.clone());
+            }
+            // Only the primary instance reaches setup. Never forward a quit
+            // request through the single-instance plugin to a running proxy.
+            if launcher::enabled(background, control.as_deref()) {
+                let handle = app.handle().clone();
+                if let Err(error) = launcher::listen(move || {
+                    let app = handle.clone();
+                    let _ = handle.run_on_main_thread(move || tray::request_app_exit(app));
+                }) {
+                    tracing::warn!("Could not start launcher quit listener: {error}");
+                }
             }
             Ok(())
         })

@@ -12,6 +12,17 @@ Rust + Tauri 2 + React rewrite of the P99 SSO Login Proxy.
 - **src-tauri** — desktop shell, tray, single-instance, updater
 - **src/** — modular React UI (`src/features/*`, `src/ipc/*`)
 
+## Launcher integration
+
+Launching with `--background` starts the proxy in the tray. For a newly
+started child only, a launcher can set `P99_LOGIN_PROXY_CONTROL=stdin-v1`
+and supply a private pipe as standard input. To request the same cleanup
+as **Quit** in the tray, write exactly the five ASCII bytes `quit\n` (LF only)
+and close the pipe. Closing it without a command leaves the proxy running.
+Incomplete or additional input, a terminal, and redirected files are ignored.
+This control does not transfer to a previously running instance or an
+updated proxy that relaunches itself.
+
 ## Development
 
 ```powershell
