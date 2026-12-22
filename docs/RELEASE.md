@@ -24,18 +24,18 @@ attestations and draft creation.
 
 ## Release notes
 
-Add [a short entry](../changelog.d/README.md) to each pull request that changes
+Add [a short entry](../releasenotes/README.md) to each pull request that changes
 what users see. The [pull request check](../.github/workflows/release-notes.yml)
-uses the shared notes workflow. Towncrier assembles the entries for the draft
+uses the shared notes workflow. Reno assembles the entries for the draft
 from the tagged commit. Keep the files tracked and use a fresh name for each
 new change.
 
 - A release candidate shows changes since the previous candidate for the same
   version. The first candidate uses the previous stable release.
 - A stable release includes all changes since the previous stable release.
-  Files under `changelog.d/rollup/` carry forward selected highlights from
+  Files under `releasenotes/notes/rollup/` carry forward selected highlights from
   candidates that shipped before we started collecting entries. They appear
-  only in the stable draft. Keep new changes directly in `changelog.d/`.
+  only in the stable draft. Keep new changes directly in `releasenotes/notes/`.
 
 Keep recurring installation and rollback instructions in
 [the release footer](../.github/RELEASE_FOOTER.md). The shared workflow appends

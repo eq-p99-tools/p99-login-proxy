@@ -25,7 +25,7 @@ updated proxy that relaunches itself.
 
 ## Development
 
-For user-facing changes, add a [release note](changelog.d/README.md).
+For user-facing changes, add a [release note](releasenotes/README.md).
 Maintainers can follow the [release and migration runbook](docs/RELEASE.md).
 
 ```powershell

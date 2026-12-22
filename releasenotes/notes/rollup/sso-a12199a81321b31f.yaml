@@ -1,0 +1,6 @@
+features:
+  - "Search **Accounts**, **Aliases** and **Tags** by character name. Hover over an account's character list to see all its names."
+  - "**Characters** and the logged-in tooltip show fractional levels to two decimal places."
+  - "Account and character notes appear in a separate window while login continues. In exclusive fullscreen, use Alt-Tab to see them. Your guild's SSO can also send notices, warnings and errors."
+  - "Running `/outputfile inventory` or `/outputfile spellbook` with the default filename on an SSO character automatically sends the **entire export** to your guild's SSO. For local characters, inventory exports update `local_characters.csv` and spellbook exports are ignored."
+  - "The proxy reports faction gains, losses and cap messages for SSO characters on your guild's server. Your guild's SSO determines whether it tracks them."
