@@ -18,9 +18,9 @@ Keep the Python release workflow on `python` unchanged. Each tag runs the workfl
 from the tagged tree. The shared validator checks the tag and branch ancestry,
 then supplies the source commit and bare version to all platform builds.
 The version stamp updates npm, Cargo and Tauri metadata in the build checkout.
-Pin the shared Tauri release workflow and the pull request notes check to the
-same reviewed commit. It supplies validation, isolated signing jobs,
-attestations and draft creation.
+Pin the shared Tauri release workflow to a reviewed commit SHA. That commit
+supplies validation, signing, attestations and draft notes. Quality checks,
+unsigned test builds and the pull request notes preview follow the shared `v1` tag.
 
 ## Release notes
 
@@ -123,7 +123,7 @@ The running app must already live outside the DMG (typically `/Applications`).
 ## Windows signing
 
 Restrict the `windows-signing` environment to protected `v2.*` tags.
-Configure its six [Azure signing variables](https://github.com/eq-p99-tools/release-workflows/tree/d131c1041639f9f50cd7aabe7edf6bf1f9b57b00/actions/sign-windows)
+Configure its six [Azure signing variables](https://github.com/eq-p99-tools/release-workflows/tree/80630d9fb29ef6dbd5e07671381d6750ca4bf915/actions/sign-windows)
 and bind a dedicated GitHub OIDC identity to this environment. Limit Azure
 signing rights to the intended Public Trust profile.
 
