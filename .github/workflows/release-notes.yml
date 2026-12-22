@@ -1,0 +1,12 @@
+name: Release notes
+
+on: pull_request
+
+permissions:
+  contents: read
+
+jobs:
+  notes:
+    uses: eq-p99-tools/release-workflows/.github/workflows/notes.yml@d131c1041639f9f50cd7aabe7edf6bf1f9b57b00
+    with:
+      app: proxy

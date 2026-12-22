@@ -18,8 +18,29 @@ Keep the Python release workflow on `python` unchanged. Each tag runs the workfl
 from the tagged tree. The shared validator checks the tag and branch ancestry,
 then supplies the source commit and bare version to all platform builds.
 The version stamp updates npm, Cargo and Tauri metadata in the build checkout.
-Pin the shared Tauri release workflow to one reviewed commit. It uses the same
-revision for validation, isolated signing jobs, attestations and draft creation.
+Pin the shared Tauri release workflow and the pull request notes check to the
+same reviewed commit. It supplies validation, isolated signing jobs,
+attestations and draft creation.
+
+## Release notes
+
+Add [a short entry](../changelog.d/README.md) to each pull request that changes
+what users see. The [pull request check](../.github/workflows/release-notes.yml)
+uses the shared notes workflow. Towncrier assembles the entries for the draft
+from the tagged commit. Keep the files tracked and use a fresh name for each
+new change.
+
+- A release candidate shows changes since the previous candidate for the same
+  version. The first candidate uses the previous stable release.
+- A stable release includes all changes since the previous stable release.
+  Files under `changelog.d/rollup/` carry forward selected highlights from
+  candidates that shipped before we started collecting entries. They appear
+  only in the stable draft. Keep new changes directly in `changelog.d/`.
+
+Keep recurring installation and rollback instructions in
+[the release footer](../.github/RELEASE_FOOTER.md). The shared workflow appends
+source, build and full changelog links. Review the draft alongside the changes
+in the tagged commit. Correct the source files for future drafts if needed.
 
 ## Release assets
 
@@ -102,7 +123,7 @@ The running app must already live outside the DMG (typically `/Applications`).
 ## Windows signing
 
 Restrict the `windows-signing` environment to protected `v2.*` tags.
-Configure its six [Azure signing variables](https://github.com/eq-p99-tools/release-workflows/tree/9fcf8eec392f8eac216467157c7f96d144c7dd6b/actions/sign-windows)
+Configure its six [Azure signing variables](https://github.com/eq-p99-tools/release-workflows/tree/d131c1041639f9f50cd7aabe7edf6bf1f9b57b00/actions/sign-windows)
 and bind a dedicated GitHub OIDC identity to this environment. Limit Azure
 signing rights to the intended Public Trust profile.
 

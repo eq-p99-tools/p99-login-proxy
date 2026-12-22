@@ -1,0 +1,2 @@
+- Fixed a login crash when the server list was incomplete.
+- The proxy waits for EQ to finish writing inventory and spellbook exports before reading them, avoiding duplicate uploads during a save.
