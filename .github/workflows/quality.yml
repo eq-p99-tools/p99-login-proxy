@@ -15,10 +15,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: eq-p99-tools/release-workflows/actions/rust-ci@c1ccc7fe16de32721fb0c68ede5bc0c07f39c2e0
+      - uses: eq-p99-tools/release-workflows/actions/rust-ci@5325cc7e913087a39bc8f941cb3a97db2158c82f
         with:
           toolchain: file
-      - uses: eq-p99-tools/release-workflows/actions/tauri-checks@c1ccc7fe16de32721fb0c68ede5bc0c07f39c2e0
+      - uses: eq-p99-tools/release-workflows/actions/tauri-checks@5325cc7e913087a39bc8f941cb3a97db2158c82f
       - name: Workspace check
         run: cargo check --workspace --locked
 
@@ -31,7 +31,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: eq-p99-tools/release-workflows/actions/tauri-frontend@c1ccc7fe16de32721fb0c68ede5bc0c07f39c2e0
+      - uses: eq-p99-tools/release-workflows/actions/tauri-frontend@5325cc7e913087a39bc8f941cb3a97db2158c82f
         with:
           manager: npm
           check: 'true'
@@ -43,13 +43,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: eq-p99-tools/release-workflows/actions/rust-ci@c1ccc7fe16de32721fb0c68ede5bc0c07f39c2e0
+      - uses: eq-p99-tools/release-workflows/actions/rust-ci@5325cc7e913087a39bc8f941cb3a97db2158c82f
         with:
           toolchain: file
       - name: Universal macOS targets
         # rust-toolchain.toml pins 1.99, so add the Intel target on that toolchain.
         run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
-      - uses: eq-p99-tools/release-workflows/actions/tauri-frontend@c1ccc7fe16de32721fb0c68ede5bc0c07f39c2e0
+      - uses: eq-p99-tools/release-workflows/actions/tauri-frontend@5325cc7e913087a39bc8f941cb3a97db2158c82f
         with:
           manager: npm
       - name: Rust tests
