@@ -123,7 +123,7 @@ The running app must already live outside the DMG (typically `/Applications`).
 ## Windows signing
 
 Restrict the `windows-signing` environment to protected `v2.*` tags.
-Configure its six [Azure signing variables](https://github.com/eq-p99-tools/release-workflows/tree/10dfcc75448024f2adcfedbf1ed9370dcf6c4918/actions/sign-windows)
+Configure its six [Azure signing variables](https://github.com/eq-p99-tools/release-workflows/tree/7ddbaf6f8aadb267da510fa65cca2803bafb9a9c/actions/sign-windows)
 and bind a dedicated GitHub OIDC identity to this environment. Limit Azure
 signing rights to the intended Public Trust profile.
 
