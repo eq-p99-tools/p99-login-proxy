@@ -13,6 +13,7 @@ use crate::upstream::{is_upstream_peer, resolve_upstream};
 use crate::websocket::{LoginAuthResult, SsoClient};
 
 pub struct UdpProxyHandle {
+    pub(crate) requests: crate::ma_login::Requests,
     pub listen_addr: SocketAddr,
     cancel: CancellationToken,
     update_tx: tokio::sync::mpsc::UnboundedSender<ProxyRuntimeUpdate>,
@@ -67,9 +68,12 @@ impl UdpProxyHandle {
         let child = cancel.child_token();
         let (update_tx, mut update_rx) = tokio::sync::mpsc::unbounded_channel();
 
+        let requests = crate::ma_login::Requests::default();
+        let bound = requests.clone();
         let task = tokio::spawn(async move {
             let mut active_sso = sso;
             let mut engine = LoginProxyEngine::with_sso(config, local, active_sso.clone());
+            engine.requests = bound;
             let mut client_buf = vec![0u8; 65535];
             let mut upstream_buf = vec![0u8; 65535];
             loop {
@@ -204,6 +208,7 @@ impl UdpProxyHandle {
         });
 
         Ok(Self {
+            requests,
             listen_addr: local_addr,
             cancel,
             update_tx,

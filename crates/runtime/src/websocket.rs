@@ -81,6 +81,10 @@ pub struct SsoClient {
 }
 
 impl SsoClient {
+    pub(crate) fn backend_name(&self) -> &str {
+        &self.inner.config.backend_name
+    }
+
     pub fn new(config: SsoClientConfig, token: SecretString) -> Self {
         Self {
             inner: Arc::new(SsoClientInner {

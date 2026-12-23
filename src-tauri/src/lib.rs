@@ -2,6 +2,8 @@ mod commands;
 mod icons;
 mod launcher;
 mod logging;
+mod ma_location;
+mod ma_login;
 mod modals;
 mod notifications;
 mod resume;
@@ -206,6 +208,7 @@ pub fn run_with_launcher_control(control: Option<std::ffi::OsString>) {
             commands::update_listen_port,
             commands::get_recent_logs,
             commands::launch_everquest,
+            ma_login::launch_ma_login,
             commands::reset_eqhost_backup,
             commands::restore_eqhost_backup,
             commands::save_eqhost_contents,

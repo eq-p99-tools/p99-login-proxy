@@ -12,6 +12,7 @@ pub mod eqhost;
 pub mod inventory_parser;
 pub mod local_data;
 pub mod logs;
+pub mod ma_login;
 pub mod model;
 pub mod net_util;
 pub mod proxy_mode;
