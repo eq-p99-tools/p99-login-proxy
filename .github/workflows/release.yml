@@ -14,12 +14,23 @@ concurrency:
 
 jobs:
   release:
-    uses: eq-p99-tools/release-workflows/.github/workflows/tauri-release.yml@80630d9fb29ef6dbd5e07671381d6750ca4bf915
+    uses: eq-p99-tools/release-workflows/.github/workflows/tauri-release.yml@10dfcc75448024f2adcfedbf1ed9370dcf6c4918
     permissions:
       contents: write
       actions: read
       id-token: write
       attestations: write
     with:
-      app: proxy
+      binary: P99LoginProxy
+      bundle-name: P99 Login Proxy
+      bundle-id: com.p99loginproxy.app
+      package-manager: npm
+      toolchain: file
+      stamp-version: true
+      webview2-bootstrapper: true
+      # Stamping the version changes Cargo.lock, so this test can't use --locked.
+      windows-test-args: -p proxy-core clears_readonly_without_spawning_a_console_process
+      macos-build-script: scripts/build-macos-dmg.sh
+      # The webview runs JavaScript inside the app and needs JIT.
+      macos-entitlements: '["com.apple.security.cs.allow-jit","com.apple.security.cs.allow-unsigned-executable-memory"]'
       include-macos: ${{ vars.ENABLE_MACOS == 'true' }}
