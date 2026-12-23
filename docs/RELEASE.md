@@ -70,7 +70,7 @@ order on the release no longer matters.
 1. Push tested native history to `origin/main`.
 2. Create `v2.<minor>.<patch>-rc.N` (for example `v2.0.1-rc.1`) on a `main` commit. The dot
    matters: semver compares `rc.10` above `rc.9` but `rc10` as text, below `rc9`, so the
-   release workflow rejects identifiers that mix letters and digits. The old `v2.0.0-rcN`
+   release workflow accepts only `-rc.N` suffixes. The old `v2.0.0-rcN`
    tags all sort below any 2.0.1 release.
 3. CI creates a **draft** release with the platform assets. Inspect it before publishing.
 4. Confirm the following before publication.
@@ -90,7 +90,7 @@ restrict the major version. Use a new tag for every corrected build.
 
 ## Draft inspection checklist
 
-- [ ] Tag matches `v2.<minor>.<patch>[-prerelease]`, prerelease like `rc.N`
+- [ ] Tag matches `v2.<minor>.<patch>` or `v2.<minor>.<patch>-rc.N`
 - [ ] Tagged commit is on `origin/main`
 - [ ] Draft is marked prerelease when the tag suffix is present
 - [ ] Windows ZIP, Linux AppImage, `SHA256SUMS` and the macOS DMG when enabled have the expected names
@@ -123,7 +123,7 @@ The running app must already live outside the DMG (typically `/Applications`).
 ## Windows signing
 
 Restrict the `windows-signing` environment to protected `v2.*` tags.
-Configure its six [Azure signing variables](https://github.com/eq-p99-tools/release-workflows/tree/80630d9fb29ef6dbd5e07671381d6750ca4bf915/actions/sign-windows)
+Configure its six [Azure signing variables](https://github.com/eq-p99-tools/release-workflows/tree/7ddbaf6f8aadb267da510fa65cca2803bafb9a9c/actions/sign-windows)
 and bind a dedicated GitHub OIDC identity to this environment. Limit Azure
 signing rights to the intended Public Trust profile.
 
