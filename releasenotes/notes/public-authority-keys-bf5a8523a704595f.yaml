@@ -1,0 +1,2 @@
+fixes:
+  - "When connecting to the SSO server and downloading updates, the proxy no longer accepts certificates signed with a provider's keys that have become public."
