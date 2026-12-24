@@ -46,7 +46,7 @@ pub use local_data::{
 };
 pub use logs::{
     character_from_log_path, is_raid_target, log_reports_to_sso, server_from_log_path,
-    FactionDirection, FactionHit, LogEvent, LogEventKind, LogPatterns, DEFAULT_SSO_REPORT_SERVERS,
+    FactionDirection, FactionHit, LogEvent, LogPatterns, DEFAULT_SSO_REPORT_SERVERS,
 };
 pub use model::*;
 pub use net_util::split_host_port;

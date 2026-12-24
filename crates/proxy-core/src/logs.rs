@@ -3,34 +3,39 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::sync::LazyLock;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum LogEventKind {
-    ZoneEnter,
-    WhoZone,
-    WhoSelf,
+/// What a log line tells the proxy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LogEvent {
+    ZoneEnter {
+        zone: String,
+    },
+    /// The zone in the last line of a `/who`.
+    WhoZone {
+        zone: String,
+    },
+    /// A player in a `/who`.
+    WhoPlayer {
+        name: String,
+        level: u32,
+        class: String,
+    },
+    CharinfoBind {
+        zone: String,
+    },
     BindConfirm,
-    CharinfoBind,
-    LevelUp,
+    LevelUp {
+        level: u32,
+    },
     VeliumVapors,
-    Fte,
-    MobKill,
-    YouSlain,
-    Unknown,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct LogEvent {
-    pub kind: LogEventKind,
-    pub character: Option<String>,
-    pub zone: Option<String>,
-    pub detail: Option<String>,
-    pub mob: Option<String>,
-    pub player: Option<String>,
-    pub slayer: Option<String>,
-    pub eq_log_time: Option<String>,
-    pub level: Option<u32>,
-    pub class_name: Option<String>,
+    Fte {
+        mob: String,
+        player: String,
+        time: String,
+    },
+    Slain {
+        mob: String,
+        time: String,
+    },
 }
 
 /// Direction of a faction-standing log line. `Max` / `Min` are the "could not
@@ -209,7 +214,7 @@ impl Default for LogPatterns {
             .unwrap(),
             zone_enter: Regex::new(&format!(r"^{ts}You have entered (?P<zone>.*?)\.$")).unwrap(),
             who_zone: Regex::new(&format!(
-                r"^{ts}There (?:are|is) (?P<num>\d+) players? in (?P<zone>.+?)\.$"
+                r"^{ts}There (?:are|is) \d+ players? in (?P<zone>.+?)\.$"
             ))
             .unwrap(),
             who_self: Regex::new(&format!(
@@ -231,7 +236,7 @@ impl Default for LogPatterns {
             fte: Regex::new(&format!(r"^{ts}(?P<mob>.+?) engages (?P<player>\w+)!")).unwrap(),
             you_slain: Regex::new(&format!(r"^{ts}You have slain (?P<mob>.+?)!")).unwrap(),
             mob_slain: Regex::new(&format!(
-                r"^{ts}(?P<mob>.+?) has been slain by (?P<slayer>.+?)!"
+                r"^{ts}(?P<mob>.+?) has been slain by .+?!"
             ))
             .unwrap(),
         }
@@ -261,161 +266,53 @@ impl LogPatterns {
         ))
     }
 
-    pub fn classify(&self, line: &str) -> LogEvent {
+    pub fn classify(&self, line: &str) -> Option<LogEvent> {
         let entered = self.zone_enter.captures(line);
         // "an Arena (PvP) area" and the like are places within the zone.
         if let Some(caps) = entered.filter(|caps| !caps["zone"].starts_with("an ")) {
-            return LogEvent {
-                kind: LogEventKind::ZoneEnter,
-                character: None,
-                zone: Some(caps["zone"].to_string()),
-                detail: None,
-                mob: None,
-                player: None,
-                slayer: None,
-                eq_log_time: Some(caps["time"].to_string()),
-                level: None,
-                class_name: None,
-            };
+            let zone = caps["zone"].to_string();
+            return Some(LogEvent::ZoneEnter { zone });
         }
         if let Some(caps) = self.who_zone.captures(line) {
-            return LogEvent {
-                kind: LogEventKind::WhoZone,
-                character: None,
-                zone: Some(caps["zone"].to_string()),
-                detail: None,
-                mob: None,
-                player: None,
-                slayer: None,
-                eq_log_time: Some(caps["time"].to_string()),
-                level: None,
-                class_name: None,
-            };
+            let zone = caps["zone"].to_string();
+            return Some(LogEvent::WhoZone { zone });
         }
         if let Some(caps) = self.who_self.captures(line) {
-            return LogEvent {
-                kind: LogEventKind::WhoSelf,
-                character: Some(caps["name"].to_string()),
-                zone: None,
-                detail: None,
-                mob: None,
-                player: None,
-                slayer: None,
-                eq_log_time: Some(caps["time"].to_string()),
-                level: caps["level"].parse().ok(),
-                class_name: Some(caps["klass"].to_string()),
-            };
+            return Some(LogEvent::WhoPlayer {
+                name: caps["name"].to_string(),
+                level: caps["level"].parse().ok()?,
+                class: caps["klass"].to_string(),
+            });
         }
         if let Some(caps) = self.charinfo_bind.captures(line) {
-            return LogEvent {
-                kind: LogEventKind::CharinfoBind,
-                character: None,
-                zone: Some(caps["zone"].to_string()),
-                detail: None,
-                mob: None,
-                player: None,
-                slayer: None,
-                eq_log_time: Some(caps["time"].to_string()),
-                level: None,
-                class_name: None,
-            };
+            let zone = caps["zone"].to_string();
+            return Some(LogEvent::CharinfoBind { zone });
         }
-        if let Some(caps) = self.bind_confirm.captures(line) {
-            return LogEvent {
-                kind: LogEventKind::BindConfirm,
-                character: None,
-                zone: None,
-                detail: None,
-                mob: None,
-                player: None,
-                slayer: None,
-                eq_log_time: Some(caps["time"].to_string()),
-                level: None,
-                class_name: None,
-            };
+        if self.bind_confirm.is_match(line) {
+            return Some(LogEvent::BindConfirm);
         }
         if let Some(caps) = self.level_up.captures(line) {
-            return LogEvent {
-                kind: LogEventKind::LevelUp,
-                character: None,
-                zone: None,
-                detail: Some(caps["level"].to_string()),
-                mob: None,
-                player: None,
-                slayer: None,
-                eq_log_time: Some(caps["time"].to_string()),
-                level: caps["level"].parse().ok(),
-                class_name: None,
-            };
+            let level = caps["level"].parse().ok()?;
+            return Some(LogEvent::LevelUp { level });
         }
-        if let Some(caps) = self.velium_vapors.captures(line) {
-            return LogEvent {
-                kind: LogEventKind::VeliumVapors,
-                character: None,
-                zone: None,
-                detail: None,
-                mob: None,
-                player: None,
-                slayer: None,
-                eq_log_time: Some(caps["time"].to_string()),
-                level: None,
-                class_name: None,
-            };
+        if self.velium_vapors.is_match(line) {
+            return Some(LogEvent::VeliumVapors);
         }
         if let Some(caps) = self.fte.captures(line) {
-            return LogEvent {
-                kind: LogEventKind::Fte,
-                character: None,
-                zone: None,
-                detail: None,
-                mob: Some(caps["mob"].to_string()),
-                player: Some(caps["player"].to_string()),
-                slayer: None,
-                eq_log_time: Some(caps["time"].to_string()),
-                level: None,
-                class_name: None,
-            };
+            return Some(LogEvent::Fte {
+                mob: caps["mob"].to_string(),
+                player: caps["player"].to_string(),
+                time: caps["time"].to_string(),
+            });
         }
-        if let Some(caps) = self.you_slain.captures(line) {
-            return LogEvent {
-                kind: LogEventKind::YouSlain,
-                character: None,
-                zone: None,
-                detail: None,
-                mob: Some(caps["mob"].to_string()),
-                player: None,
-                slayer: None,
-                eq_log_time: Some(caps["time"].to_string()),
-                level: None,
-                class_name: None,
-            };
-        }
-        if let Some(caps) = self.mob_slain.captures(line) {
-            return LogEvent {
-                kind: LogEventKind::MobKill,
-                character: None,
-                zone: None,
-                detail: None,
-                mob: Some(caps["mob"].to_string()),
-                player: None,
-                slayer: Some(caps["slayer"].to_string()),
-                eq_log_time: Some(caps["time"].to_string()),
-                level: None,
-                class_name: None,
-            };
-        }
-        LogEvent {
-            kind: LogEventKind::Unknown,
-            character: None,
-            zone: None,
-            detail: None,
-            mob: None,
-            player: None,
-            slayer: None,
-            eq_log_time: None,
-            level: None,
-            class_name: None,
-        }
+        let caps = self
+            .you_slain
+            .captures(line)
+            .or_else(|| self.mob_slain.captures(line))?;
+        Some(LogEvent::Slain {
+            mob: caps["mob"].to_string(),
+            time: caps["time"].to_string(),
+        })
     }
 
     /// How many bytes at the end of a log [`Self::tail_offset`] looks at.
@@ -499,49 +396,98 @@ mod tests {
     fn an_area_within_a_zone_is_not_a_new_zone() {
         let patterns = LogPatterns::default();
         let enter = |place| patterns.classify(&format!("{TS}You have entered {place}."));
-        let zone = enter("The Arena");
-        assert_eq!(zone.kind, LogEventKind::ZoneEnter);
-        assert_eq!(zone.zone.as_deref(), Some("The Arena"));
+        assert_eq!(
+            enter("The Arena"),
+            Some(LogEvent::ZoneEnter {
+                zone: "The Arena".into()
+            })
+        );
         for area in [
             "an Arena (PvP) area",
             "an area where levitation effects do not function",
         ] {
-            assert_eq!(enter(area).kind, LogEventKind::Unknown, "{area}");
+            assert_eq!(enter(area), None, "{area}");
         }
     }
 
     #[test]
-    fn classify_bind_confirm() {
+    fn classify_lines() {
         let patterns = LogPatterns::default();
-        let event = patterns.classify(&format!("{TS}You feel yourself bind to the area."));
-        assert_eq!(event.kind, LogEventKind::BindConfirm);
-    }
-
-    #[test]
-    fn classify_charinfo_bind() {
-        let patterns = LogPatterns::default();
-        let event = patterns.classify(&format!("{TS}You are currently bound in: Kael Drakkel"));
-        assert_eq!(event.kind, LogEventKind::CharinfoBind);
-        assert_eq!(event.zone.as_deref(), Some("Kael Drakkel"));
-    }
-
-    #[test]
-    fn classify_who_self() {
-        let patterns = LogPatterns::default();
-        let event = patterns.classify(&format!(
-            "{TS}[60 Cleric] Healername tells the guild, hello"
-        ));
-        assert_eq!(event.kind, LogEventKind::WhoSelf);
-        assert_eq!(event.character.as_deref(), Some("Healername"));
-        assert_eq!(event.level, Some(60));
-        assert_eq!(event.class_name.as_deref(), Some("Cleric"));
-    }
-
-    #[test]
-    fn classify_velium_vapors() {
-        let patterns = LogPatterns::default();
-        let event = patterns.classify(&format!("{TS}Your Vial of Velium Vapors begins to glow."));
-        assert_eq!(event.kind, LogEventKind::VeliumVapors);
+        let zone = || "Kael Drakkel".to_string();
+        let mob = || "Derakor the Vindicator".to_string();
+        let time = || "Wed Jul 30 12:00:00 2026".to_string();
+        for (text, event) in [
+            (
+                "You have entered Kael Drakkel.",
+                Some(LogEvent::ZoneEnter { zone: zone() }),
+            ),
+            (
+                "There are 12 players in Kael Drakkel.",
+                Some(LogEvent::WhoZone { zone: zone() }),
+            ),
+            (
+                "There is 1 player in Kael Drakkel.",
+                Some(LogEvent::WhoZone { zone: zone() }),
+            ),
+            (
+                "[60 Cleric] Healername tells the guild, hello",
+                Some(LogEvent::WhoPlayer {
+                    name: "Healername".into(),
+                    level: 60,
+                    class: "Cleric".into(),
+                }),
+            ),
+            (
+                "[60 High Priest] Healername (Dwarf) <Guild>",
+                Some(LogEvent::WhoPlayer {
+                    name: "Healername".into(),
+                    level: 60,
+                    class: "High Priest".into(),
+                }),
+            ),
+            ("[ANONYMOUS] Healername <Guild>", None),
+            (
+                "You are currently bound in: Kael Drakkel",
+                Some(LogEvent::CharinfoBind { zone: zone() }),
+            ),
+            (
+                "You feel yourself bind to the area.",
+                Some(LogEvent::BindConfirm),
+            ),
+            (
+                "You have gained a level! Welcome to level 51!",
+                Some(LogEvent::LevelUp { level: 51 }),
+            ),
+            (
+                "Your Vial of Velium Vapors begins to glow.",
+                Some(LogEvent::VeliumVapors),
+            ),
+            (
+                "Derakor the Vindicator engages Tankname!",
+                Some(LogEvent::Fte {
+                    mob: mob(),
+                    player: "Tankname".into(),
+                    time: time(),
+                }),
+            ),
+            (
+                "You have slain Derakor the Vindicator!",
+                Some(LogEvent::Slain {
+                    mob: mob(),
+                    time: time(),
+                }),
+            ),
+            (
+                "Derakor the Vindicator has been slain by Tankname!",
+                Some(LogEvent::Slain {
+                    mob: mob(),
+                    time: time(),
+                }),
+            ),
+            ("Healername tells the guild, 'inc'", None),
+        ] {
+            assert_eq!(patterns.classify(&format!("{TS}{text}")), event, "{text}");
+        }
     }
 
     #[test]

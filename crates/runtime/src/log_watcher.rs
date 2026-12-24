@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime};
 use chrono::{Local, NaiveDateTime};
 use proxy_core::{
     character_from_log_path, class_translate, is_raid_target, server_from_log_path,
-    zone_to_zonekey, FactionHit, LogEventKind, LogPatterns,
+    zone_to_zonekey, FactionHit, LogEvent, LogPatterns,
 };
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
@@ -18,7 +18,7 @@ use tracing::{debug, info, warn};
 
 use crate::events::AppEvent;
 use crate::proxy_stats::ProxyStatsTracker;
-use crate::watchers::WatcherHandle;
+use crate::watchers::{character_is_tracked, WatcherHandle};
 use crate::websocket::SsoClient;
 
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(20);
@@ -349,6 +349,7 @@ async fn read_new_lines(path: &Path, progress: &mut Progress, mut ctx: LineConte
     }
 }
 
+#[derive(Default)]
 struct LocationUpdate {
     park: Option<String>,
     bind: Option<String>,
@@ -359,61 +360,35 @@ struct LocationUpdate {
 
 async fn send_location_update(
     character: &str,
-    update: &LocationUpdate,
+    update: LocationUpdate,
     in_sso: bool,
     in_local: bool,
     sso: Option<&SsoClient>,
     event_tx: &mpsc::Sender<AppEvent>,
 ) {
-    if in_sso {
-        if let Some(client) = sso {
-            let items_json = update.items.as_ref().map(|m| {
-                m.iter()
-                    .map(|(k, v)| (k.clone(), v.clone()))
-                    .collect::<serde_json::Map<String, Value>>()
-            });
-            client
-                .send_update_location(
-                    character,
-                    update.park.as_deref(),
-                    update.bind.as_deref(),
-                    update.level,
-                    items_json,
-                )
-                .await;
-        }
+    if let Some(client) = sso.filter(|_| in_sso) {
+        client
+            .send_update_location(
+                character,
+                update.park.as_deref(),
+                update.bind.as_deref(),
+                update.level,
+                update.items.clone().map(|m| m.into_iter().collect()),
+            )
+            .await;
     }
     if in_local {
         let _ = event_tx
             .send(AppEvent::LocalCharacterUpdate {
                 name: character.to_string(),
-                park: update.park.clone(),
-                bind: update.bind.clone(),
+                park: update.park,
+                bind: update.bind,
                 level: update.level.map(|l| l as i32),
-                class: update.class.clone(),
-                items: update.items.clone(),
+                class: update.class,
+                items: update.items,
             })
             .await;
     }
-}
-
-fn character_is_tracked(
-    char_lc: &str,
-    sso: Option<&SsoClient>,
-    local_character_names: &Arc<RwLock<HashSet<String>>>,
-) -> (bool, bool) {
-    let in_sso = sso.is_some_and(|client| {
-        client
-            .cache()
-            .try_read()
-            .ok()
-            .is_some_and(|g| g.characters_cached.contains(char_lc))
-    });
-    let in_local = local_character_names
-        .read()
-        .ok()
-        .is_some_and(|names| names.contains(char_lc));
-    (in_sso, in_local)
 }
 
 async fn handle_line(
@@ -447,214 +422,99 @@ async fn handle_line(
         return;
     }
 
-    let event = ctx.patterns.classify(line);
+    let Some(event) = ctx.patterns.classify(line) else {
+        return;
+    };
     let event_tx = &ctx.watcher.event_tx;
+    let send = |update| send_location_update(character, update, in_sso, in_local, sso, event_tx);
+    let key_of = |zone: &str| zone_to_zonekey(zone).unwrap_or_else(|| zone.to_lowercase());
 
-    match event.kind {
-        LogEventKind::ZoneEnter => {
-            if let Some(zone) = event.zone.as_deref() {
-                let zone_key = zone_to_zonekey(zone).unwrap_or_else(|| zone.to_lowercase());
-                ctx.current_zones
-                    .insert(char_lc.to_string(), zone_key.clone());
-                info!(%character, zone_key, "zone enter");
-                send_location_update(
-                    character,
-                    &LocationUpdate {
-                        park: Some(zone_key),
-                        bind: None,
-                        level: None,
-                        class: None,
-                        items: None,
-                    },
-                    in_sso,
-                    in_local,
-                    sso,
-                    event_tx,
-                )
-                .await;
-            }
-        }
-        LogEventKind::WhoZone => {
-            if let Some(zone) = event.zone.as_deref() {
-                if zone == "EverQuest" {
-                    return;
-                }
-                let zone_key = zone_to_zonekey(zone).unwrap_or_else(|| zone.to_lowercase());
-                ctx.current_zones
-                    .insert(char_lc.to_string(), zone_key.clone());
-                info!(%character, zone_key, "zone from /who");
-                send_location_update(
-                    character,
-                    &LocationUpdate {
-                        park: Some(zone_key),
-                        bind: None,
-                        level: None,
-                        class: None,
-                        items: None,
-                    },
-                    in_sso,
-                    in_local,
-                    sso,
-                    event_tx,
-                )
-                .await;
-            }
-        }
-        LogEventKind::BindConfirm => {
-            if let Some(zone_key) = ctx.current_zones.get(char_lc) {
-                info!(%character, zone_key, "bind confirm");
-                send_location_update(
-                    character,
-                    &LocationUpdate {
-                        park: None,
-                        bind: Some(zone_key.clone()),
-                        level: None,
-                        class: None,
-                        items: None,
-                    },
-                    in_sso,
-                    in_local,
-                    sso,
-                    event_tx,
-                )
-                .await;
-            } else {
-                warn!(%character, "bind detected but current zone is unknown");
-            }
-        }
-        LogEventKind::CharinfoBind => {
-            if let Some(zone) = event.zone.as_deref() {
-                let zone_key = zone_to_zonekey(zone).unwrap_or_else(|| zone.to_lowercase());
-                info!(%character, zone_key, "bound zone from /charinfo");
-                send_location_update(
-                    character,
-                    &LocationUpdate {
-                        park: None,
-                        bind: Some(zone_key),
-                        level: None,
-                        class: None,
-                        items: None,
-                    },
-                    in_sso,
-                    in_local,
-                    sso,
-                    event_tx,
-                )
-                .await;
-            }
-        }
-        LogEventKind::WhoSelf => {
-            let Some(who_name) = event.character.as_deref() else {
-                return;
-            };
-            if !who_name.eq_ignore_ascii_case(character) {
-                return;
-            }
-            let level = event.level;
-            if let Some(level) = level {
-                info!(%character, level, "level from /who");
-                send_location_update(
-                    character,
-                    &LocationUpdate {
-                        park: None,
-                        bind: None,
-                        level: Some(level),
-                        class: None,
-                        items: None,
-                    },
-                    in_sso,
-                    in_local,
-                    sso,
-                    event_tx,
-                )
-                .await;
-            }
-            if in_local {
-                if let Some(raw_class) = event.class_name.as_deref() {
-                    if let Some(resolved) = class_translate::resolve_class(raw_class) {
-                        info!(%character, %resolved, "class from /who");
-                        send_location_update(
-                            character,
-                            &LocationUpdate {
-                                park: None,
-                                bind: None,
-                                level: None,
-                                class: Some(resolved),
-                                items: None,
-                            },
-                            false,
-                            true,
-                            sso,
-                            event_tx,
-                        )
-                        .await;
-                    }
-                }
-            }
-        }
-        LogEventKind::LevelUp => {
-            if let Some(level) = event.level {
-                info!(%character, level, "level up");
-                send_location_update(
-                    character,
-                    &LocationUpdate {
-                        park: None,
-                        bind: None,
-                        level: Some(level),
-                        class: None,
-                        items: None,
-                    },
-                    in_sso,
-                    in_local,
-                    sso,
-                    event_tx,
-                )
-                .await;
-            }
-        }
-        LogEventKind::VeliumVapors => {
-            info!(%character, "Vial of Velium Vapors used");
-            let mut items = HashMap::new();
-            items.insert("thurg".to_string(), json!(false));
-            send_location_update(
-                character,
-                &LocationUpdate {
-                    park: None,
-                    bind: None,
-                    level: None,
-                    class: None,
-                    items: Some(items),
-                },
-                in_sso,
-                in_local,
-                sso,
-                event_tx,
-            )
+    match event {
+        LogEvent::ZoneEnter { zone } => {
+            let zone_key = key_of(&zone);
+            info!(%character, zone_key, "zone enter");
+            ctx.current_zones
+                .insert(char_lc.to_string(), zone_key.clone());
+            send(LocationUpdate {
+                park: Some(zone_key),
+                ..Default::default()
+            })
             .await;
         }
-        LogEventKind::Fte => {
-            if let (Some(mob), Some(player), Some(time)) = (
-                event.mob.as_deref(),
-                event.player.as_deref(),
-                event.eq_log_time.as_deref(),
-            ) {
-                if let Some(client) = sso {
-                    info!(%character, mob, player, "FTE detected");
-                    client.send_fte(mob, player, character, time).await;
-                }
+        // `/who all` counts the players "in EverQuest".
+        LogEvent::WhoZone { zone } if zone == "EverQuest" => {}
+        LogEvent::WhoZone { zone } => {
+            let zone_key = key_of(&zone);
+            info!(%character, zone_key, "zone from /who");
+            ctx.current_zones
+                .insert(char_lc.to_string(), zone_key.clone());
+            send(LocationUpdate {
+                park: Some(zone_key),
+                ..Default::default()
+            })
+            .await;
+        }
+        LogEvent::BindConfirm => {
+            let Some(zone_key) = ctx.current_zones.get(char_lc).cloned() else {
+                warn!(%character, "bind detected but current zone is unknown");
+                return;
+            };
+            info!(%character, zone_key, "bind confirm");
+            send(LocationUpdate {
+                bind: Some(zone_key),
+                ..Default::default()
+            })
+            .await;
+        }
+        LogEvent::CharinfoBind { zone } => {
+            let zone_key = key_of(&zone);
+            info!(%character, zone_key, "bound zone from /charinfo");
+            send(LocationUpdate {
+                bind: Some(zone_key),
+                ..Default::default()
+            })
+            .await;
+        }
+        LogEvent::WhoPlayer { name, level, class } => {
+            if name.eq_ignore_ascii_case(character) {
+                let class = class_translate::resolve_class(&class);
+                info!(%character, level, class, "level and class from /who");
+                send(LocationUpdate {
+                    level: Some(level),
+                    class,
+                    ..Default::default()
+                })
+                .await;
             }
         }
-        LogEventKind::YouSlain | LogEventKind::MobKill => {
-            if let (Some(mob), Some(time)) = (event.mob.as_deref(), event.eq_log_time.as_deref()) {
-                if is_raid_target(mob) {
-                    if let Some(client) = sso {
-                        info!(%character, mob, "raid target slain");
-                        client.send_mob_death(mob, time, character).await;
-                    }
-                }
+        LogEvent::LevelUp { level } => {
+            info!(%character, level, "level up");
+            send(LocationUpdate {
+                level: Some(level),
+                ..Default::default()
+            })
+            .await;
+        }
+        LogEvent::VeliumVapors => {
+            info!(%character, "Vial of Velium Vapors used");
+            send(LocationUpdate {
+                items: Some(HashMap::from([("thurg".to_string(), json!(false))])),
+                ..Default::default()
+            })
+            .await;
+        }
+        LogEvent::Fte { mob, player, time } => {
+            if let Some(client) = sso {
+                info!(%character, mob, player, "FTE detected");
+                client.send_fte(&mob, &player, character, &time).await;
             }
         }
-        _ => {}
+        LogEvent::Slain { mob, time } => {
+            if let Some(client) = sso.filter(|_| is_raid_target(&mob)) {
+                info!(%character, mob, "raid target slain");
+                client.send_mob_death(&mob, &time, character).await;
+            }
+        }
     }
 }
 
@@ -710,7 +570,7 @@ mod tests {
         use std::collections::HashSet;
         use std::sync::{Arc, RwLock};
 
-        use proxy_core::logs::{LogEventKind, LogPatterns};
+        use proxy_core::logs::{LogEvent, LogPatterns};
         use secrecy::SecretString;
         use serde_json::json;
 
@@ -737,7 +597,7 @@ mod tests {
 
         let patterns = LogPatterns::default();
         let event = patterns.classify("[Wed Jul 30 12:00:00 2026] SomeMob engages Hero!");
-        assert_eq!(event.kind, LogEventKind::Fte);
+        assert!(matches!(event, Some(LogEvent::Fte { .. })));
         assert!(
             in_sso || in_local,
             "local-only characters should reach FTE handling when SSO is connected"
@@ -759,7 +619,7 @@ mod tests {
     }
 
     fn hero_watcher() -> (WatcherContext, mpsc::Receiver<AppEvent>) {
-        let (event_tx, events) = mpsc::channel(8);
+        let (event_tx, events) = mpsc::channel(16);
         let watcher = WatcherContext {
             sso: None,
             local_character_names: Arc::new(RwLock::new(HashSet::from(["hero".to_string()]))),
@@ -789,7 +649,7 @@ mod tests {
             }
         }
 
-        async fn read(&mut self, content: &str) -> Vec<String> {
+        async fn feed(&mut self, content: &str) {
             std::fs::write(&self.path, content).unwrap();
             let ctx = LineContext {
                 watcher: &self.watcher,
@@ -798,6 +658,10 @@ mod tests {
                 faction_batch: &mut None,
             };
             read_new_lines(&self.path, &mut self.progress, ctx).await;
+        }
+
+        async fn read(&mut self, content: &str) -> Vec<String> {
+            self.feed(content).await;
             entered_zones(&mut self.events)
         }
     }
@@ -934,6 +798,56 @@ mod tests {
         assert_eq!(
             watched.add(HERO, &format!("{KAEL}{first}")).await,
             ["nektulos"]
+        );
+    }
+
+    #[tokio::test]
+    async fn log_lines_update_a_local_character() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut log = Reader::new(dir.path());
+        let lines: String = [
+            "You feel yourself bind to the area.",
+            "You have entered Kael Drakkel.",
+            "You feel yourself bind to the area.",
+            "There are 412 players in EverQuest.",
+            "[59 Cleric] Someone (Dwarf) <Guild>",
+            "[60 High Priest] Hero (Dwarf) <Guild>",
+            "There are 2 players in East Commonlands.",
+            "You are currently bound in: East Commonlands",
+            "You have gained a level! Welcome to level 51!",
+            "Your Vial of Velium Vapors begins to glow.",
+        ]
+        .map(|line| format!("[Sat Nov 21 09:55:01 2026] {line}\r\n"))
+        .concat();
+        log.feed(&lines).await;
+
+        let mut updates = Vec::new();
+        while let Ok(event) = log.events.try_recv() {
+            let AppEvent::LocalCharacterUpdate {
+                name,
+                park,
+                bind,
+                level,
+                class,
+                items,
+            } = event
+            else {
+                panic!("unexpected event");
+            };
+            assert_eq!(name, "Hero");
+            updates.push(json!([park, bind, level, class, items]));
+        }
+        assert_eq!(
+            updates,
+            [
+                json!(["kael", null, null, null, null]),
+                json!([null, "kael", null, null, null]),
+                json!([null, null, 60, "Cleric", null]),
+                json!(["ecommons", null, null, null, null]),
+                json!([null, "ecommons", null, null, null]),
+                json!([null, null, 51, null, null]),
+                json!([null, null, null, null, { "thurg": false }]),
+            ]
         );
     }
 
