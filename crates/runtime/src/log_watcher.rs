@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime};
@@ -104,7 +105,13 @@ impl EqLogWatcherHandle {
         let cancel = parent_cancel.child_token();
         let child = cancel.child_token();
         let (event_tx_files, event_rx) = mpsc::channel(64);
-        let _watcher = WatcherHandle::start(vec![logs_dir.clone()], event_tx_files, child.clone());
+        // In a raid fight EQ hardly ever stops writing, so don't wait for a pause.
+        let _watcher = WatcherHandle::start(
+            vec![logs_dir.clone()],
+            |_| true,
+            event_tx_files,
+            child.clone(),
+        );
 
         tokio::spawn(async move {
             let ctx = WatcherContext {
@@ -144,7 +151,7 @@ async fn run_watcher_loop(
             sso_reporting = ctx.sso.as_ref().is_some_and(|c| c.reports_from_log(&path)),
             "EQ log watcher tracking"
         );
-        position = seek_to_tail(&path);
+        position = seek_to_tail(&path).unwrap_or(0);
         latest_log = Some(path.clone());
         maybe_send_heartbeat(&path, ctx.sso.as_ref(), ctx.stats.as_ref(), &ctx.event_tx).await;
     } else {
@@ -181,7 +188,7 @@ async fn run_watcher_loop(
                                     sso_reporting = ctx.sso.as_ref().is_some_and(|c| c.reports_from_log(p)),
                                     "switched EQ log file"
                                 );
-                                position = seek_to_tail(p);
+                                position = seek_to_tail(p).unwrap_or(0);
                                 if let Some(character) = character_from_log_path(p) {
                                     let _ = ctx.event_tx
                                         .send(AppEvent::LogFileSwitched { character })
@@ -232,11 +239,17 @@ fn find_latest_log(logs_dir: &Path) -> Option<PathBuf> {
     best.map(|(_, p)| p)
 }
 
-fn seek_to_tail(path: &Path) -> u64 {
-    let Ok(bytes) = std::fs::read(path) else {
-        return 0;
-    };
-    LogPatterns::tail_offset(&bytes) as u64
+/// Where to start in a log that is already there. Logs grow to gigabytes, so
+/// this reads only the end.
+fn seek_to_tail(path: &Path) -> io::Result<u64> {
+    let mut file = std::fs::File::open(path)?;
+    let len = file.seek(SeekFrom::End(0))?;
+    let start = file.seek(SeekFrom::Start(
+        len.saturating_sub(LogPatterns::TAIL_WINDOW as u64),
+    ))?;
+    let mut tail = Vec::new();
+    file.read_to_end(&mut tail)?;
+    Ok(start + LogPatterns::tail_offset(&tail) as u64)
 }
 
 async fn read_new_lines(path: &Path, position: u64, mut ctx: LineContext<'_>) -> u64 {
@@ -244,13 +257,24 @@ async fn read_new_lines(path: &Path, position: u64, mut ctx: LineContext<'_>) ->
         return position;
     };
     use tokio::io::{AsyncReadExt, AsyncSeekExt};
-    if file.seek(std::io::SeekFrom::Start(position)).await.is_err() {
+    let Ok(len) = file.seek(SeekFrom::End(0)).await else {
+        return position;
+    };
+    // The player cleared the log if it is shorter than before.
+    let position = if len < position { 0 } else { position };
+    if file.seek(SeekFrom::Start(position)).await.is_err() {
         return position;
     }
     let mut buf = Vec::new();
     if file.read_to_end(&mut buf).await.is_err() {
         return position;
     }
+    // EQ may still be writing the last line. The next read gets all of it.
+    buf.truncate(
+        buf.iter()
+            .rposition(|&b| b == b'\n')
+            .map_or(0, |end| end + 1),
+    );
     let text = String::from_utf8_lossy(&buf);
     let character = character_from_log_path(path).unwrap_or_default();
     let char_lc = character.to_lowercase();
@@ -661,6 +685,67 @@ mod tests {
             in_sso || in_local,
             "local-only characters should reach FTE handling when SSO is connected"
         );
+    }
+
+    async fn read(path: &Path, position: u64, watcher: &WatcherContext) -> u64 {
+        let ctx = LineContext {
+            watcher,
+            current_zones: &mut HashMap::new(),
+            patterns: &LogPatterns::default(),
+            faction_batch: &mut None,
+        };
+        read_new_lines(path, position, ctx).await
+    }
+
+    #[tokio::test]
+    async fn reads_on_after_an_unfinished_line_and_in_a_cleared_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("eqlog_Hero_P1999Green.txt");
+        let (event_tx, mut events) = mpsc::channel(8);
+        let watcher = WatcherContext {
+            sso: None,
+            local_character_names: Arc::new(RwLock::new(HashSet::from(["hero".to_string()]))),
+            stats: Arc::new(ProxyStatsTracker::default()),
+            event_tx,
+        };
+        let mut zones = || -> Vec<String> {
+            std::iter::from_fn(|| events.try_recv().ok())
+                .filter_map(|event| match event {
+                    AppEvent::LocalCharacterUpdate { park, .. } => park,
+                    _ => None,
+                })
+                .collect()
+        };
+
+        let kael = "[Sat Nov 21 09:55:01 2026] You have entered Kael Drakkel.\r\n";
+        let started = format!("{kael}[Sat Nov 21 09:58:12 2026] You have ent");
+        std::fs::write(&path, &started).unwrap();
+        let position = read(&path, 0, &watcher).await;
+        assert_eq!(zones(), ["kael"]);
+
+        std::fs::write(&path, format!("{started}ered East Commonlands.\r\n")).unwrap();
+        let position = read(&path, position, &watcher).await;
+        assert_eq!(zones(), ["ecommons"]);
+
+        std::fs::write(&path, kael).unwrap();
+        read(&path, position, &watcher).await;
+        assert_eq!(zones(), ["kael"]);
+    }
+
+    #[test]
+    fn starts_at_the_end_of_an_old_log_or_after_a_login_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("eqlog_Hero_P1999Green.txt");
+        let old = "[Sat Nov 21 09:55:01 2026] You have entered Kael Drakkel.\r\n".repeat(100);
+        std::fs::write(&path, &old).unwrap();
+        assert_eq!(seek_to_tail(&path).unwrap(), old.len() as u64);
+
+        let login = format!("{old}[Sat Nov 21 10:00:00 2026] Welcome to EverQuest!");
+        std::fs::write(&path, format!("{login}\r\n{}", &old[..590])).unwrap();
+        assert_eq!(seek_to_tail(&path).unwrap(), login.len() as u64);
+
+        std::fs::write(&path, "").unwrap();
+        assert_eq!(seek_to_tail(&path).unwrap(), 0);
     }
 
     fn hit(faction: &str, direction: proxy_core::FactionDirection) -> FactionHit {

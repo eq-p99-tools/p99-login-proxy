@@ -416,10 +416,12 @@ impl LogPatterns {
         }
     }
 
+    /// How many bytes at the end of a log [`Self::tail_offset`] looks at.
+    pub const TAIL_WINDOW: usize = 1000;
+
     pub fn tail_offset(content: &[u8]) -> usize {
         const MARKER: &[u8] = b"Welcome to EverQuest!";
-        const WINDOW: usize = 1000;
-        let start = content.len().saturating_sub(WINDOW);
+        let start = content.len().saturating_sub(Self::TAIL_WINDOW);
         let slice = &content[start..];
         if let Some(pos) = slice.windows(MARKER.len()).rposition(|w| w == MARKER) {
             start + pos + MARKER.len()

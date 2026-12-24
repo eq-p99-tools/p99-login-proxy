@@ -1,0 +1,2 @@
+fixes:
+  - "Reports from the EQ log, such as who engaged a raid target first, no longer wait until the log is quiet for a moment, and they go on after you clear the log. A long log no longer takes up its whole size in memory."
