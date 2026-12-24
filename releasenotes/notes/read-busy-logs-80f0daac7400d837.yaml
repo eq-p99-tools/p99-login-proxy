@@ -1,2 +1,3 @@
 fixes:
-  - "Reports from the EQ log, such as who engaged a raid target first, no longer wait until the log is quiet for a moment, and they go on after you clear the log or a tool such as GINA archives or trims it. A long log no longer takes up its whole size in memory."
+  - "Reports from the EQ log, such as who engaged a raid target first, no longer wait until the log is quiet for a moment, and they include the first lines after you change characters."
+  - "Reports go on after you clear the EQ log or a tool such as GINA archives or trims it. A long log no longer takes up its whole size in memory."

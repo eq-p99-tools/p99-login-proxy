@@ -99,14 +99,17 @@ mod tests {
     async fn a_file_can_be_reported_while_it_is_being_written() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("eqlog_Hero_P1999Green.txt");
-        let mut log = std::fs::File::create(&path).unwrap();
         let (tx, mut reported) = mpsc::channel(64);
         let dirs = vec![dir.path().to_path_buf()];
         let _watcher = WatcherHandle::start(dirs, |_| true, tx, CancellationToken::new());
         let writing = async {
             for _ in 0..500 {
+                // Windows reports a write only once the file is closed.
+                let mut log = std::fs::File::options();
+                let mut log = log.create(true).append(true).open(&path).unwrap();
                 log.write_all(b"You slash a giant for 40 points of damage.\r\n")
                     .unwrap();
+                drop(log);
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         };

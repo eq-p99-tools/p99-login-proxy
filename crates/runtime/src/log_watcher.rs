@@ -1,11 +1,11 @@
-use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
+use std::fs::DirEntry;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime};
 
-use chrono::NaiveDateTime;
+use chrono::{Local, NaiveDateTime};
 use proxy_core::{
     character_from_log_path, class_translate, is_raid_target, server_from_log_path,
     zone_to_zonekey, FactionHit, LogEventKind, LogPatterns,
@@ -27,8 +27,8 @@ const LOG_IDLE_SECS: u64 = 30;
 /// can arrive across several file reads; wait this long for more before sending.
 const FACTION_FLUSH_DELAY: Duration = Duration::from_secs(1);
 const FACTION_BATCH_MAX_HITS: usize = 50;
-/// How much of a log to look through after it got shorter. EQ writes far less
-/// than this between two reads.
+/// How much of a log to look through if it is new or got shorter. EQ writes far
+/// less than this between two reads.
 const REREAD_WINDOW: u64 = 1024 * 1024;
 
 /// Faction hits one character logged within one log second, sent as a single
@@ -97,10 +97,13 @@ struct LineContext<'a> {
 /// How far a log has been read.
 #[derive(Debug, Default, PartialEq)]
 struct Progress {
-    offset: u64,
-    /// The time of the last line before `offset`.
+    /// `None` for a new log.
+    offset: Option<u64>,
+    /// The time of the last line before `offset`. For a new log, when the
+    /// watcher started.
     newest: Option<NaiveDateTime>,
-    /// The log got shorter, so lines up to `newest` may come again.
+    /// The log is new or got shorter, so lines up to `newest` may follow. They
+    /// don't count.
     rereading: bool,
 }
 
@@ -158,23 +161,27 @@ async fn run_watcher_loop(
     cancel: CancellationToken,
 ) {
     let patterns = LogPatterns::default();
-    let mut latest_log: Option<PathBuf> = None;
-    // For every log: one is gone for a while when a tool like GINA archives it.
-    let mut progress: HashMap<PathBuf, Progress> = HashMap::new();
+    let started = Local::now().naive_local();
+    let mut latest_log = find_latest_log(&logs_dir);
+    let mut progress: HashMap<PathBuf, Progress> = logs_in(&logs_dir)
+        .filter_map(|log| {
+            let path = log.path();
+            let end = seek_to_tail(&path, latest_log.as_ref() == Some(&path)).ok()?;
+            Some((path, end))
+        })
+        .collect();
     let mut current_zones: HashMap<String, String> = HashMap::new();
     let mut faction_batch: Option<FactionBatch> = None;
     let mut heartbeat = tokio::time::interval(HEARTBEAT_INTERVAL);
 
-    if let Some(path) = find_latest_log(&logs_dir) {
+    if let Some(path) = &latest_log {
         info!(
             path = %path.display(),
-            server = server_from_log_path(&path).as_deref().unwrap_or("?"),
-            sso_reporting = ctx.sso.as_ref().is_some_and(|c| c.reports_from_log(&path)),
+            server = server_from_log_path(path).as_deref().unwrap_or("?"),
+            sso_reporting = ctx.sso.as_ref().is_some_and(|c| c.reports_from_log(path)),
             "EQ log watcher tracking"
         );
-        progress_in(&path, &mut progress);
-        latest_log = Some(path.clone());
-        maybe_send_heartbeat(&path, ctx.sso.as_ref(), ctx.stats.as_ref(), &ctx.event_tx).await;
+        maybe_send_heartbeat(path, ctx.sso.as_ref(), ctx.stats.as_ref(), &ctx.event_tx).await;
     } else {
         warn!(dir = %logs_dir.display(), "no eqlog_*.txt files found");
     }
@@ -209,7 +216,6 @@ async fn run_watcher_loop(
                                     sso_reporting = ctx.sso.as_ref().is_some_and(|c| c.reports_from_log(p)),
                                     "switched EQ log file"
                                 );
-                                progress_in(p, &mut progress);
                                 if let Some(character) = character_from_log_path(p) {
                                     let _ = ctx.event_tx
                                         .send(AppEvent::LogFileSwitched { character })
@@ -226,9 +232,13 @@ async fn run_watcher_loop(
                             latest_log = new_latest;
                         }
                         if latest_log.as_ref() == Some(&path) {
-                            let Some(progress) = progress_in(&path, &mut progress) else {
-                                continue;
+                            // It wasn't there at the start. It can still hold old lines, if
+                            // someone moved it here.
+                            let new_log = Progress {
+                                newest: Some(started),
+                                ..Progress::default()
                             };
+                            let progress = progress.entry(path.clone()).or_insert(new_log);
                             let line_ctx = LineContext {
                                 watcher: &ctx,
                                 current_zones: &mut current_zones,
@@ -246,26 +256,26 @@ async fn run_watcher_loop(
     debug!("EQ log watcher stopped");
 }
 
-fn find_latest_log(logs_dir: &Path) -> Option<PathBuf> {
-    let mut best: Option<(SystemTime, PathBuf)> = None;
-    let entries = std::fs::read_dir(logs_dir).ok()?;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let name = path.file_name()?.to_str()?;
-        if !name.starts_with("eqlog_") || !name.ends_with(".txt") {
-            continue;
-        }
-        let modified = entry.metadata().ok()?.modified().ok()?;
-        if best.as_ref().is_none_or(|(t, _)| modified > *t) {
-            best = Some((modified, path));
-        }
-    }
-    best.map(|(_, p)| p)
+fn logs_in(logs_dir: &Path) -> impl Iterator<Item = DirEntry> {
+    let entries = std::fs::read_dir(logs_dir).into_iter().flatten();
+    entries.flatten().filter(|entry| {
+        let name = entry.file_name();
+        name.to_str()
+            .is_some_and(|name| name.starts_with("eqlog_") && name.ends_with(".txt"))
+    })
 }
 
-/// Where to start in a log that is already there. Logs grow to gigabytes, so
-/// this reads only the end.
-fn seek_to_tail(path: &Path) -> io::Result<Progress> {
+fn find_latest_log(logs_dir: &Path) -> Option<PathBuf> {
+    logs_in(logs_dir)
+        .filter_map(|log| Some((log.metadata().ok()?.modified().ok()?, log.path())))
+        .max()
+        .map(|(_, path)| path)
+}
+
+/// Where to start in a log that is already there: at its end, or after a login
+/// just before that if it is being played. Logs grow to gigabytes, so this
+/// reads only the end.
+fn seek_to_tail(path: &Path, playing: bool) -> io::Result<Progress> {
     let mut file = std::fs::File::open(path)?;
     let len = file.seek(SeekFrom::End(0))?;
     let start = file.seek(SeekFrom::Start(
@@ -273,26 +283,17 @@ fn seek_to_tail(path: &Path) -> io::Result<Progress> {
     ))?;
     let mut tail = Vec::new();
     file.read_to_end(&mut tail)?;
-    tail.truncate(LogPatterns::tail_offset(&tail));
+    if playing {
+        tail.truncate(LogPatterns::tail_offset(&tail));
+    }
     Ok(Progress {
-        offset: start + tail.len() as u64,
+        offset: Some(start + tail.len() as u64),
         newest: String::from_utf8_lossy(&tail)
             .lines()
             .rev()
             .find_map(log_time),
         rereading: false,
     })
-}
-
-/// How far `log` has been read. `None` if it is new here and can't be opened.
-fn progress_in<'a>(
-    log: &Path,
-    progress: &'a mut HashMap<PathBuf, Progress>,
-) -> Option<&'a mut Progress> {
-    match progress.entry(log.to_path_buf()) {
-        Entry::Occupied(known) => Some(known.into_mut()),
-        Entry::Vacant(new) => Some(new.insert(seek_to_tail(log).ok()?)),
-    }
 }
 
 async fn read_new_lines(path: &Path, progress: &mut Progress, mut ctx: LineContext<'_>) {
@@ -303,12 +304,13 @@ async fn read_new_lines(path: &Path, progress: &mut Progress, mut ctx: LineConte
     let Ok(len) = file.seek(SeekFrom::End(0)).await else {
         return;
     };
-    // The log was cleared or archived, or a tool removed old lines from it.
-    if len < progress.offset {
-        progress.offset = len.saturating_sub(REREAD_WINDOW);
+    let known = progress.offset.filter(|offset| *offset <= len);
+    let offset = known.unwrap_or_else(|| {
+        // The log is new, was cleared or archived, or a tool removed old lines from it.
         progress.rereading = true;
-    }
-    if file.seek(SeekFrom::Start(progress.offset)).await.is_err() {
+        len.saturating_sub(REREAD_WINDOW)
+    });
+    if file.seek(SeekFrom::Start(offset)).await.is_err() {
         return;
     }
     let mut buf = Vec::new();
@@ -321,7 +323,7 @@ async fn read_new_lines(path: &Path, progress: &mut Progress, mut ctx: LineConte
             .rposition(|&b| b == b'\n')
             .map_or(0, |end| end + 1),
     );
-    progress.offset += buf.len() as u64;
+    progress.offset = Some(offset + buf.len() as u64);
     let text = String::from_utf8_lossy(&buf);
     let character = character_from_log_path(path).unwrap_or_default();
     let char_lc = character.to_lowercase();
@@ -699,6 +701,8 @@ async fn maybe_send_heartbeat(
 
 #[cfg(test)]
 mod tests {
+    use std::io::Write;
+
     use super::*;
 
     #[test]
@@ -740,6 +744,8 @@ mod tests {
         );
     }
 
+    const HERO: &str = "eqlog_Hero_P1999Green.txt";
+    const OTHER: &str = "eqlog_Other_P1999Green.txt";
     const KAEL: &str = "[Sat Nov 21 09:55:01 2026] You have entered Kael Drakkel.\r\n";
     const COMMONS: &str = "[Sat Nov 21 09:58:12 2026] You have entered East Commonlands.\r\n";
     const NEKTULOS: &str = "[Sat Nov 21 10:02:40 2026] You have entered Nektulos Forest.\r\n";
@@ -776,7 +782,7 @@ mod tests {
         fn new(dir: &Path) -> Self {
             let (watcher, events) = hero_watcher();
             Self {
-                path: dir.join("eqlog_Hero_P1999Green.txt"),
+                path: dir.join(HERO),
                 progress: Progress::default(),
                 watcher,
                 events,
@@ -833,60 +839,125 @@ mod tests {
         let hit = "[Sat Nov 21 09:59:40 2026] You slash a giant for 40 points of damage.\r\n";
         let fight = hit.repeat(REREAD_WINDOW as usize / hit.len() + 1);
         std::fs::write(&log.path, fight.repeat(2)).unwrap();
-        log.progress = seek_to_tail(&log.path).unwrap();
+        log.progress = seek_to_tail(&log.path, true).unwrap();
         let trimmed = format!("{NEKTULOS}{fight}{NEKTULOS}");
         assert_eq!(log.read(&trimmed).await, ["nektulos"]);
-        assert_eq!(log.progress.offset, trimmed.len() as u64);
+        assert_eq!(log.progress.offset, Some(trimmed.len() as u64));
+    }
+
+    /// A folder with logs and the watcher that reads them.
+    struct Watched {
+        logs: tempfile::TempDir,
+        changed: mpsc::Sender<PathBuf>,
+        events: mpsc::Receiver<AppEvent>,
+    }
+
+    impl Watched {
+        /// Starts with these logs, the latest one last.
+        async fn new(logs: &[(&str, &str)]) -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            for (age, (name, lines)) in (0..).zip(logs) {
+                let mut log = std::fs::File::create(dir.path().join(name)).unwrap();
+                log.write_all(lines.as_bytes()).unwrap();
+                log.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(age))
+                    .unwrap();
+            }
+            let (watcher, events) = hero_watcher();
+            let (changed, file_events) = mpsc::channel(1);
+            let cancel = CancellationToken::new();
+            tokio::spawn(run_watcher_loop(
+                dir.path().into(),
+                watcher,
+                file_events,
+                cancel,
+            ));
+            let watched = Self {
+                logs: dir,
+                changed,
+                events,
+            };
+            watched.done().await;
+            watched
+        }
+
+        /// The test clock only goes on when the watcher has nothing left to do.
+        async fn done(&self) {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+
+        /// Adds lines to a log and returns the zones that Hero entered in them.
+        async fn add(&mut self, name: &str, lines: &str) -> Vec<String> {
+            let path = self.logs.path().join(name);
+            let mut log = std::fs::File::options();
+            let mut log = log.create(true).append(true).open(&path).unwrap();
+            log.write_all(lines.as_bytes()).unwrap();
+            drop(log);
+            self.changed.send(path).await.unwrap();
+            self.done().await;
+            entered_zones(&mut self.events)
+        }
     }
 
     /// GINA moves a full log into a folder beside it, and EQ starts a new one.
     /// Until then, the log of another character is the latest.
     #[tokio::test(start_paused = true)]
     async fn a_new_log_after_an_archived_one_is_read_from_its_start() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("eqlog_Hero_P1999Green.txt");
-        std::fs::write(&path, format!("{KAEL}{COMMONS}")).unwrap();
-        let other = std::fs::File::create(dir.path().join("eqlog_Other_P1999Green.txt")).unwrap();
-        other.set_modified(SystemTime::UNIX_EPOCH).unwrap();
-        let (watcher, mut events) = hero_watcher();
-        let (changed, file_events) = mpsc::channel(1);
-        tokio::spawn(run_watcher_loop(
-            dir.path().into(),
-            watcher,
-            file_events,
-            CancellationToken::new(),
-        ));
-        // The test clock only goes on when the reader has nothing left to do.
-        let done = || tokio::time::sleep(Duration::from_millis(1));
-        done().await;
-
-        let archive = dir.path().join("Archive");
+        let old = format!("{KAEL}{COMMONS}");
+        let mut watched = Watched::new(&[(OTHER, ""), (HERO, &old)]).await;
+        let path = watched.logs.path().join(HERO);
+        let archive = watched.logs.path().join("Archive");
         std::fs::create_dir(&archive).unwrap();
-        std::fs::rename(&path, archive.join("eqlog_Hero_P1999Green.txt")).unwrap();
-        changed.send(path.clone()).await.unwrap();
-        done().await;
-        std::fs::write(&path, NEKTULOS).unwrap();
-        changed.send(path).await.unwrap();
-        done().await;
-        assert_eq!(entered_zones(&mut events), ["nektulos"]);
+        std::fs::rename(&path, archive.join(HERO)).unwrap();
+        watched.changed.send(path).await.unwrap();
+        watched.done().await;
+        assert_eq!(watched.add(HERO, NEKTULOS).await, ["nektulos"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_change_of_character_loses_no_line_and_repeats_none() {
+        // A short session, so its login is near the end of the log.
+        let old = format!("[Sat Nov 21 09:55:00 2026] Welcome to EverQuest!\r\n{KAEL}");
+        let mut watched = Watched::new(&[(HERO, &old), (OTHER, KAEL)]).await;
+        let news = "[Sat Nov 21 09:59:40 2026] Welcome back!\r\n".repeat(100);
+        assert_eq!(
+            watched.add(HERO, &format!("{COMMONS}{news}")).await,
+            ["ecommons"]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_log_that_appears_later_counts_from_its_first_new_line() {
+        let mut watched = Watched::new(&[(OTHER, KAEL)]).await;
+        let soon = Local::now() + chrono::TimeDelta::minutes(1);
+        let first = soon.format("[%a %b %d %H:%M:%S %Y] You have entered Nektulos Forest.\r\n");
+        // Someone put an old log there, and EQ goes on with it.
+        assert_eq!(
+            watched.add(HERO, &format!("{KAEL}{first}")).await,
+            ["nektulos"]
+        );
     }
 
     #[test]
     fn starts_at_the_end_of_an_old_log_or_after_a_login_there() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("eqlog_Hero_P1999Green.txt");
+        let path = dir.path().join(HERO);
         let old = "[Sat Nov 21 09:55:01 2026] You have entered Kael Drakkel.\r\n".repeat(100);
         std::fs::write(&path, &old).unwrap();
-        assert_eq!(seek_to_tail(&path).unwrap().offset, old.len() as u64);
+        let end = seek_to_tail(&path, true).unwrap();
+        assert_eq!(end.offset, Some(old.len() as u64));
 
         let login = format!("{old}[Sat Nov 21 10:00:00 2026] Welcome to EverQuest!");
         std::fs::write(&path, format!("{login}\r\n{}", &old[..590])).unwrap();
-        let progress = seek_to_tail(&path).unwrap();
-        assert_eq!(progress.offset, login.len() as u64);
+        let progress = seek_to_tail(&path, true).unwrap();
+        assert_eq!(progress.offset, Some(login.len() as u64));
         assert_eq!(progress.newest, log_time("[Sat Nov 21 10:00:00 2026]"));
 
         std::fs::write(&path, "").unwrap();
-        assert_eq!(seek_to_tail(&path).unwrap(), Progress::default());
+        let empty = Progress {
+            offset: Some(0),
+            ..Progress::default()
+        };
+        assert_eq!(seek_to_tail(&path, true).unwrap(), empty);
     }
 
     fn hit(faction: &str, direction: proxy_core::FactionDirection) -> FactionHit {
