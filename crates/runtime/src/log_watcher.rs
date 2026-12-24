@@ -1,9 +1,11 @@
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime};
 
+use chrono::NaiveDateTime;
 use proxy_core::{
     character_from_log_path, class_translate, is_raid_target, server_from_log_path,
     zone_to_zonekey, FactionHit, LogEventKind, LogPatterns,
@@ -25,6 +27,9 @@ const LOG_IDLE_SECS: u64 = 30;
 /// can arrive across several file reads; wait this long for more before sending.
 const FACTION_FLUSH_DELAY: Duration = Duration::from_secs(1);
 const FACTION_BATCH_MAX_HITS: usize = 50;
+/// How much of a log to look through after it got shorter. EQ writes far less
+/// than this between two reads.
+const REREAD_WINDOW: u64 = 1024 * 1024;
 
 /// Faction hits one character logged within one log second, sent as a single
 /// `faction_hits` message.
@@ -89,6 +94,21 @@ struct LineContext<'a> {
     faction_batch: &'a mut Option<FactionBatch>,
 }
 
+/// How far a log has been read.
+#[derive(Debug, Default, PartialEq)]
+struct Progress {
+    offset: u64,
+    /// The time of the last line before `offset`.
+    newest: Option<NaiveDateTime>,
+    /// The log got shorter, so lines up to `newest` may come again.
+    rereading: bool,
+}
+
+/// The time after the weekday in `[Sat Nov 21 09:55:01 2026] You slash ...`
+fn log_time(line: &str) -> Option<NaiveDateTime> {
+    NaiveDateTime::parse_from_str(line.get(5..25)?, "%b %d %H:%M:%S %Y").ok()
+}
+
 pub struct EqLogWatcherHandle {
     cancel: CancellationToken,
 }
@@ -139,7 +159,8 @@ async fn run_watcher_loop(
 ) {
     let patterns = LogPatterns::default();
     let mut latest_log: Option<PathBuf> = None;
-    let mut position: u64 = 0;
+    // For every log: one is gone for a while when a tool like GINA archives it.
+    let mut progress: HashMap<PathBuf, Progress> = HashMap::new();
     let mut current_zones: HashMap<String, String> = HashMap::new();
     let mut faction_batch: Option<FactionBatch> = None;
     let mut heartbeat = tokio::time::interval(HEARTBEAT_INTERVAL);
@@ -151,7 +172,7 @@ async fn run_watcher_loop(
             sso_reporting = ctx.sso.as_ref().is_some_and(|c| c.reports_from_log(&path)),
             "EQ log watcher tracking"
         );
-        position = seek_to_tail(&path).unwrap_or(0);
+        progress_in(&path, &mut progress);
         latest_log = Some(path.clone());
         maybe_send_heartbeat(&path, ctx.sso.as_ref(), ctx.stats.as_ref(), &ctx.event_tx).await;
     } else {
@@ -188,7 +209,7 @@ async fn run_watcher_loop(
                                     sso_reporting = ctx.sso.as_ref().is_some_and(|c| c.reports_from_log(p)),
                                     "switched EQ log file"
                                 );
-                                position = seek_to_tail(p).unwrap_or(0);
+                                progress_in(p, &mut progress);
                                 if let Some(character) = character_from_log_path(p) {
                                     let _ = ctx.event_tx
                                         .send(AppEvent::LogFileSwitched { character })
@@ -205,13 +226,16 @@ async fn run_watcher_loop(
                             latest_log = new_latest;
                         }
                         if latest_log.as_ref() == Some(&path) {
+                            let Some(progress) = progress_in(&path, &mut progress) else {
+                                continue;
+                            };
                             let line_ctx = LineContext {
                                 watcher: &ctx,
                                 current_zones: &mut current_zones,
                                 patterns: &patterns,
                                 faction_batch: &mut faction_batch,
                             };
-                            position = read_new_lines(&path, position, line_ctx).await;
+                            read_new_lines(&path, progress, line_ctx).await;
                         }
                     }
                 }
@@ -241,7 +265,7 @@ fn find_latest_log(logs_dir: &Path) -> Option<PathBuf> {
 
 /// Where to start in a log that is already there. Logs grow to gigabytes, so
 /// this reads only the end.
-fn seek_to_tail(path: &Path) -> io::Result<u64> {
+fn seek_to_tail(path: &Path) -> io::Result<Progress> {
     let mut file = std::fs::File::open(path)?;
     let len = file.seek(SeekFrom::End(0))?;
     let start = file.seek(SeekFrom::Start(
@@ -249,25 +273,47 @@ fn seek_to_tail(path: &Path) -> io::Result<u64> {
     ))?;
     let mut tail = Vec::new();
     file.read_to_end(&mut tail)?;
-    Ok(start + LogPatterns::tail_offset(&tail) as u64)
+    tail.truncate(LogPatterns::tail_offset(&tail));
+    Ok(Progress {
+        offset: start + tail.len() as u64,
+        newest: String::from_utf8_lossy(&tail)
+            .lines()
+            .rev()
+            .find_map(log_time),
+        rereading: false,
+    })
 }
 
-async fn read_new_lines(path: &Path, position: u64, mut ctx: LineContext<'_>) -> u64 {
+/// How far `log` has been read. `None` if it is new here and can't be opened.
+fn progress_in<'a>(
+    log: &Path,
+    progress: &'a mut HashMap<PathBuf, Progress>,
+) -> Option<&'a mut Progress> {
+    match progress.entry(log.to_path_buf()) {
+        Entry::Occupied(known) => Some(known.into_mut()),
+        Entry::Vacant(new) => Some(new.insert(seek_to_tail(log).ok()?)),
+    }
+}
+
+async fn read_new_lines(path: &Path, progress: &mut Progress, mut ctx: LineContext<'_>) {
     let Ok(mut file) = tokio::fs::File::open(path).await else {
-        return position;
+        return;
     };
     use tokio::io::{AsyncReadExt, AsyncSeekExt};
     let Ok(len) = file.seek(SeekFrom::End(0)).await else {
-        return position;
+        return;
     };
-    // The player cleared the log if it is shorter than before.
-    let position = if len < position { 0 } else { position };
-    if file.seek(SeekFrom::Start(position)).await.is_err() {
-        return position;
+    // The log was cleared or archived, or a tool removed old lines from it.
+    if len < progress.offset {
+        progress.offset = len.saturating_sub(REREAD_WINDOW);
+        progress.rereading = true;
+    }
+    if file.seek(SeekFrom::Start(progress.offset)).await.is_err() {
+        return;
     }
     let mut buf = Vec::new();
     if file.read_to_end(&mut buf).await.is_err() {
-        return position;
+        return;
     }
     // EQ may still be writing the last line. The next read gets all of it.
     buf.truncate(
@@ -275,6 +321,7 @@ async fn read_new_lines(path: &Path, position: u64, mut ctx: LineContext<'_>) ->
             .rposition(|&b| b == b'\n')
             .map_or(0, |end| end + 1),
     );
+    progress.offset += buf.len() as u64;
     let text = String::from_utf8_lossy(&buf);
     let character = character_from_log_path(path).unwrap_or_default();
     let char_lc = character.to_lowercase();
@@ -289,9 +336,15 @@ async fn read_new_lines(path: &Path, position: u64, mut ctx: LineContext<'_>) ->
         if line.is_empty() {
             continue;
         }
+        if let Some(time) = log_time(line) {
+            if progress.rereading && Some(time) <= progress.newest {
+                continue;
+            }
+            progress.rereading = false;
+            progress.newest = Some(time);
+        }
         handle_line(line, &character, &char_lc, reports_to_sso, &mut ctx).await;
     }
-    position + buf.len() as u64
 }
 
 struct LocationUpdate {
@@ -687,49 +740,135 @@ mod tests {
         );
     }
 
-    async fn read(path: &Path, position: u64, watcher: &WatcherContext) -> u64 {
-        let ctx = LineContext {
-            watcher,
-            current_zones: &mut HashMap::new(),
-            patterns: &LogPatterns::default(),
-            faction_batch: &mut None,
-        };
-        read_new_lines(path, position, ctx).await
+    const KAEL: &str = "[Sat Nov 21 09:55:01 2026] You have entered Kael Drakkel.\r\n";
+    const COMMONS: &str = "[Sat Nov 21 09:58:12 2026] You have entered East Commonlands.\r\n";
+    const NEKTULOS: &str = "[Sat Nov 21 10:02:40 2026] You have entered Nektulos Forest.\r\n";
+
+    /// A log and its reader. Reports the zones that the character entered.
+    struct Reader {
+        path: PathBuf,
+        progress: Progress,
+        watcher: WatcherContext,
+        events: mpsc::Receiver<AppEvent>,
     }
 
-    #[tokio::test]
-    async fn reads_on_after_an_unfinished_line_and_in_a_cleared_log() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("eqlog_Hero_P1999Green.txt");
-        let (event_tx, mut events) = mpsc::channel(8);
+    fn hero_watcher() -> (WatcherContext, mpsc::Receiver<AppEvent>) {
+        let (event_tx, events) = mpsc::channel(8);
         let watcher = WatcherContext {
             sso: None,
             local_character_names: Arc::new(RwLock::new(HashSet::from(["hero".to_string()]))),
             stats: Arc::new(ProxyStatsTracker::default()),
             event_tx,
         };
-        let mut zones = || -> Vec<String> {
-            std::iter::from_fn(|| events.try_recv().ok())
-                .filter_map(|event| match event {
-                    AppEvent::LocalCharacterUpdate { park, .. } => park,
-                    _ => None,
-                })
-                .collect()
-        };
+        (watcher, events)
+    }
 
-        let kael = "[Sat Nov 21 09:55:01 2026] You have entered Kael Drakkel.\r\n";
-        let started = format!("{kael}[Sat Nov 21 09:58:12 2026] You have ent");
-        std::fs::write(&path, &started).unwrap();
-        let position = read(&path, 0, &watcher).await;
-        assert_eq!(zones(), ["kael"]);
+    fn entered_zones(events: &mut mpsc::Receiver<AppEvent>) -> Vec<String> {
+        std::iter::from_fn(|| events.try_recv().ok())
+            .filter_map(|event| match event {
+                AppEvent::LocalCharacterUpdate { park, .. } => park,
+                _ => None,
+            })
+            .collect()
+    }
 
-        std::fs::write(&path, format!("{started}ered East Commonlands.\r\n")).unwrap();
-        let position = read(&path, position, &watcher).await;
-        assert_eq!(zones(), ["ecommons"]);
+    impl Reader {
+        fn new(dir: &Path) -> Self {
+            let (watcher, events) = hero_watcher();
+            Self {
+                path: dir.join("eqlog_Hero_P1999Green.txt"),
+                progress: Progress::default(),
+                watcher,
+                events,
+            }
+        }
 
-        std::fs::write(&path, kael).unwrap();
-        read(&path, position, &watcher).await;
-        assert_eq!(zones(), ["kael"]);
+        async fn read(&mut self, content: &str) -> Vec<String> {
+            std::fs::write(&self.path, content).unwrap();
+            let ctx = LineContext {
+                watcher: &self.watcher,
+                current_zones: &mut HashMap::new(),
+                patterns: &LogPatterns::default(),
+                faction_batch: &mut None,
+            };
+            read_new_lines(&self.path, &mut self.progress, ctx).await;
+            entered_zones(&mut self.events)
+        }
+    }
+
+    #[tokio::test]
+    async fn reads_on_after_an_unfinished_line_and_in_a_cleared_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut log = Reader::new(dir.path());
+        let (started, rest) = COMMONS.split_at(40);
+        assert_eq!(log.read(&format!("{KAEL}{started}")).await, ["kael"]);
+        assert_eq!(
+            log.read(&format!("{KAEL}{started}{rest}")).await,
+            ["ecommons"]
+        );
+        assert_eq!(log.read(NEKTULOS).await, ["nektulos"]);
+    }
+
+    #[tokio::test]
+    async fn a_trimmed_log_repeats_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut log = Reader::new(dir.path());
+        let old = format!("{KAEL}{KAEL}{COMMONS}");
+        assert_eq!(log.read(&old).await, ["kael", "kael", "ecommons"]);
+        assert_eq!(
+            log.read(&format!("{COMMONS}{NEKTULOS}")).await,
+            ["nektulos"]
+        );
+
+        // A tool may also empty the log and write the lines back in pieces.
+        for step in ["", KAEL, &old] {
+            assert!(log.read(step).await.is_empty(), "{step:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn only_the_end_of_a_long_trimmed_log_is_read_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut log = Reader::new(dir.path());
+        let hit = "[Sat Nov 21 09:59:40 2026] You slash a giant for 40 points of damage.\r\n";
+        let fight = hit.repeat(REREAD_WINDOW as usize / hit.len() + 1);
+        std::fs::write(&log.path, fight.repeat(2)).unwrap();
+        log.progress = seek_to_tail(&log.path).unwrap();
+        let trimmed = format!("{NEKTULOS}{fight}{NEKTULOS}");
+        assert_eq!(log.read(&trimmed).await, ["nektulos"]);
+        assert_eq!(log.progress.offset, trimmed.len() as u64);
+    }
+
+    /// GINA moves a full log into a folder beside it, and EQ starts a new one.
+    /// Until then, the log of another character is the latest.
+    #[tokio::test(start_paused = true)]
+    async fn a_new_log_after_an_archived_one_is_read_from_its_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("eqlog_Hero_P1999Green.txt");
+        std::fs::write(&path, format!("{KAEL}{COMMONS}")).unwrap();
+        let other = std::fs::File::create(dir.path().join("eqlog_Other_P1999Green.txt")).unwrap();
+        other.set_modified(SystemTime::UNIX_EPOCH).unwrap();
+        let (watcher, mut events) = hero_watcher();
+        let (changed, file_events) = mpsc::channel(1);
+        tokio::spawn(run_watcher_loop(
+            dir.path().into(),
+            watcher,
+            file_events,
+            CancellationToken::new(),
+        ));
+        // The test clock only goes on when the reader has nothing left to do.
+        let done = || tokio::time::sleep(Duration::from_millis(1));
+        done().await;
+
+        let archive = dir.path().join("Archive");
+        std::fs::create_dir(&archive).unwrap();
+        std::fs::rename(&path, archive.join("eqlog_Hero_P1999Green.txt")).unwrap();
+        changed.send(path.clone()).await.unwrap();
+        done().await;
+        std::fs::write(&path, NEKTULOS).unwrap();
+        changed.send(path).await.unwrap();
+        done().await;
+        assert_eq!(entered_zones(&mut events), ["nektulos"]);
     }
 
     #[test]
@@ -738,14 +877,16 @@ mod tests {
         let path = dir.path().join("eqlog_Hero_P1999Green.txt");
         let old = "[Sat Nov 21 09:55:01 2026] You have entered Kael Drakkel.\r\n".repeat(100);
         std::fs::write(&path, &old).unwrap();
-        assert_eq!(seek_to_tail(&path).unwrap(), old.len() as u64);
+        assert_eq!(seek_to_tail(&path).unwrap().offset, old.len() as u64);
 
         let login = format!("{old}[Sat Nov 21 10:00:00 2026] Welcome to EverQuest!");
         std::fs::write(&path, format!("{login}\r\n{}", &old[..590])).unwrap();
-        assert_eq!(seek_to_tail(&path).unwrap(), login.len() as u64);
+        let progress = seek_to_tail(&path).unwrap();
+        assert_eq!(progress.offset, login.len() as u64);
+        assert_eq!(progress.newest, log_time("[Sat Nov 21 10:00:00 2026]"));
 
         std::fs::write(&path, "").unwrap();
-        assert_eq!(seek_to_tail(&path).unwrap(), 0);
+        assert_eq!(seek_to_tail(&path).unwrap(), Progress::default());
     }
 
     fn hit(faction: &str, direction: proxy_core::FactionDirection) -> FactionHit {
