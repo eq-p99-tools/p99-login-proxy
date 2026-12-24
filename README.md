@@ -25,6 +25,9 @@ updated proxy that relaunches itself.
 
 ## Development
 
+Before you send a change, read [AGENTS.md](AGENTS.md), also if a coding agent writes
+it for you.
+
 For user-facing changes, add a [release note](releasenotes/README.md).
 Maintainers can follow the [release and migration runbook](docs/RELEASE.md).
 
