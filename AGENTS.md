@@ -111,8 +111,8 @@ cargo clippy --workspace --locked --all-targets -- -D warnings
 cargo test --workspace --locked
 ```
 
-The automatic checks run all of them on Linux, and the three `cargo` ones on Windows too. On a first pull
-request they wait for a maintainer, so run them yourself.
+The automatic checks run all of them on Linux, and the three `cargo` ones on Windows too. On a
+first pull request they wait for a maintainer, so run them yourself.
 
 ## Documents and release note
 
