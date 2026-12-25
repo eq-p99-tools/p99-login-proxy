@@ -16,7 +16,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
 use crate::events::AppEvent;
-use crate::watchers::WatcherHandle;
+use crate::watchers::{is_finished_write, WatcherHandle};
 use crate::websocket::SsoClient;
 
 pub struct InventoryWatcherHandle {
@@ -34,7 +34,12 @@ impl InventoryWatcherHandle {
         let cancel = parent_cancel.child_token();
         let child = cancel.child_token();
         let (file_event_tx, event_rx) = mpsc::channel(64);
-        let _watcher = WatcherHandle::start(eq_roots.clone(), file_event_tx, child.clone());
+        let _watcher = WatcherHandle::start(
+            eq_roots.clone(),
+            is_finished_write,
+            file_event_tx,
+            child.clone(),
+        );
 
         tokio::spawn(async move {
             run_inventory_loop(
