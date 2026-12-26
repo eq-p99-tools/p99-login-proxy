@@ -99,12 +99,75 @@ struct LineContext<'a> {
 struct Progress {
     /// `None` for a new log.
     offset: Option<u64>,
-    /// The time of the last line before `offset`. For a new log, when the
-    /// watcher started.
+    /// Until the first fresh timestamp in a file discovered after startup.
+    ignore_through: Option<NaiveDateTime>,
+    /// The time of the last line before the current offset.
     newest: Option<NaiveDateTime>,
-    /// The log is new or got shorter, so lines up to `newest` may follow. They
-    /// don't count.
+    /// Ignore older times while reading a replaced file, including when
+    /// a tool restores the old lines across several writes.
     rereading: bool,
+    /// Each distinct line of the last second, without its line ending.
+    lines: HashMap<Vec<u8>, Occurrences>,
+    bytes: u64,
+}
+
+#[derive(Debug, PartialEq)]
+struct Occurrences {
+    consumed: u64,
+    remaining: u64,
+}
+
+impl Progress {
+    fn new_log(started: NaiveDateTime) -> Self {
+        Self {
+            ignore_through: Some(started),
+            ..Self::default()
+        }
+    }
+
+    fn rewind(&mut self) {
+        self.rereading = true;
+        for count in self.lines.values_mut() {
+            count.remaining = count.consumed;
+        }
+    }
+
+    // EQ gives many lines the same timestamp. Only a copy already read
+    // before this rewind can cancel a match, once per occurrence.
+    fn accept(&mut self, time: NaiveDateTime, line: &[u8]) -> bool {
+        if self.ignore_through.is_some_and(|start| time <= start) {
+            return false;
+        }
+        self.ignore_through = None;
+        if self.rereading && Some(time) < self.newest {
+            return false;
+        }
+        if self.newest != Some(time) {
+            self.newest = Some(time);
+            self.rereading = false;
+            self.lines.clear();
+            self.bytes = 0;
+        }
+        if let Some(count) = self.lines.get_mut(line) {
+            if count.remaining > 0 {
+                count.remaining -= 1;
+                return false;
+            }
+            count.consumed += 1;
+        } else if self.bytes + line.len() as u64 <= REREAD_WINDOW {
+            // Bound a pathological run of distinct messages with one time.
+            // Without a remembered match prefer reporting to losing a line.
+            self.bytes += line.len() as u64;
+            self.lines.insert(
+                line.to_vec(),
+                Occurrences {
+                    consumed: 1,
+                    remaining: 0,
+                },
+            );
+        }
+        true
+    }
 }
 
 /// The time after the weekday in `[Sat Nov 21 09:55:01 2026] You slash ...`
@@ -207,6 +270,13 @@ async fn run_watcher_loop(
                 if let Some(path) = ev {
                     if path.extension().and_then(|e| e.to_str()) == Some("txt") {
                         let new_latest = find_latest_log(&logs_dir);
+                        // An archived file can be replaced by a longer one
+                        // before the next change. Keep its comparison lines.
+                        if new_latest.as_ref() != Some(&path) && matches!(path.try_exists(), Ok(false)) {
+                            if let Some(old) = progress.get_mut(&path) {
+                                old.offset = None;
+                            }
+                        }
                         if new_latest.as_ref() != latest_log.as_ref() {
                             send_faction_batch(faction_batch.take(), ctx.sso.as_ref()).await;
                             if let Some(ref p) = new_latest {
@@ -234,11 +304,7 @@ async fn run_watcher_loop(
                         if latest_log.as_ref() == Some(&path) {
                             // It wasn't there at the start. It can still hold old lines, if
                             // someone moved it here.
-                            let new_log = Progress {
-                                newest: Some(started),
-                                ..Progress::default()
-                            };
-                            let progress = progress.entry(path.clone()).or_insert(new_log);
+                            let progress = progress.entry(path.clone()).or_insert_with(|| Progress::new_log(started));
                             let line_ctx = LineContext {
                                 watcher: &ctx,
                                 current_zones: &mut current_zones,
@@ -286,14 +352,40 @@ fn seek_to_tail(path: &Path, playing: bool) -> io::Result<Progress> {
     if playing {
         tail.truncate(LogPatterns::tail_offset(&tail));
     }
-    Ok(Progress {
-        offset: Some(start + tail.len() as u64),
-        newest: String::from_utf8_lossy(&tail)
-            .lines()
-            .rev()
-            .find_map(log_time),
-        rereading: false,
-    })
+    let offset = start + tail.len() as u64;
+    // The short login search can start in the middle of the last
+    // second. Only then look farther back, never past the reread window.
+    let same_second = {
+        let text = String::from_utf8_lossy(&tail);
+        let mut times = text.lines().rev().filter_map(log_time);
+        times
+            .next()
+            .is_some_and(|last| times.all(|time| time == last))
+    };
+    if start > 0 && same_second {
+        let from = offset.saturating_sub(REREAD_WINDOW);
+        file.seek(SeekFrom::Start(from))?;
+        tail.clear();
+        file.take(offset - from).read_to_end(&mut tail)?;
+    }
+    let mut progress = Progress {
+        offset: Some(offset),
+        ..Progress::default()
+    };
+    for bytes in log_lines(&tail).rev() {
+        if let Some(time) = log_time(&String::from_utf8_lossy(bytes)) {
+            if progress.newest.is_some_and(|last| last != time) {
+                break;
+            }
+            progress.accept(time, bytes);
+        }
+    }
+    Ok(progress)
+}
+
+fn log_lines(buf: &[u8]) -> impl DoubleEndedIterator<Item = &[u8]> {
+    buf.split(|&b| b == b'\n')
+        .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
 }
 
 async fn read_new_lines(path: &Path, progress: &mut Progress, mut ctx: LineContext<'_>) {
@@ -307,7 +399,7 @@ async fn read_new_lines(path: &Path, progress: &mut Progress, mut ctx: LineConte
     let known = progress.offset.filter(|offset| *offset <= len);
     let offset = known.unwrap_or_else(|| {
         // The log is new, was cleared or archived, or a tool removed old lines from it.
-        progress.rereading = true;
+        progress.rewind();
         len.saturating_sub(REREAD_WINDOW)
     });
     if file.seek(SeekFrom::Start(offset)).await.is_err() {
@@ -324,7 +416,7 @@ async fn read_new_lines(path: &Path, progress: &mut Progress, mut ctx: LineConte
             .map_or(0, |end| end + 1),
     );
     progress.offset = Some(offset + buf.len() as u64);
-    let text = String::from_utf8_lossy(&buf);
+
     let character = character_from_log_path(path).unwrap_or_default();
     let char_lc = character.to_lowercase();
     let reports_to_sso = ctx
@@ -333,17 +425,11 @@ async fn read_new_lines(path: &Path, progress: &mut Progress, mut ctx: LineConte
         .as_ref()
         .is_some_and(|client| client.reports_from_log(path));
 
-    for line in text.lines() {
-        let line = line.trim_end();
-        if line.is_empty() {
+    for bytes in log_lines(&buf) {
+        let text = String::from_utf8_lossy(bytes);
+        let line = text.trim_end();
+        if line.is_empty() || log_time(line).is_some_and(|time| !progress.accept(time, bytes)) {
             continue;
-        }
-        if let Some(time) = log_time(line) {
-            if progress.rereading && Some(time) <= progress.newest {
-                continue;
-            }
-            progress.rereading = false;
-            progress.newest = Some(time);
         }
         handle_line(line, &character, &char_lc, reports_to_sso, &mut ctx).await;
     }
@@ -832,6 +918,81 @@ mod tests {
         }
     }
 
+    const SAME_SECOND: &str = "[Sat Nov 21 09:58:12 2026] You have entered Nektulos Forest.\r\n";
+
+    #[tokio::test]
+    async fn a_trim_skips_only_matching_occurrences_of_the_last_second() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut log = Reader::new(dir.path());
+        let previous = format!("{KAEL}{KAEL}{KAEL}{COMMONS}");
+        assert_eq!(
+            log.read(&previous).await,
+            ["kael", "kael", "kael", "ecommons"]
+        );
+        assert_eq!(
+            log.read(&format!("{previous}{COMMONS}")).await,
+            ["ecommons"]
+        );
+        // Two copies were consumed across ordinary reads. A different
+        // message can precede the second copy in a piecemeal rewrite.
+        let (first, _) = COMMONS.split_at(30);
+        let partial = format!("{COMMONS}{SAME_SECOND}{first}");
+        assert_eq!(log.read(&partial).await, ["nektulos"]);
+        let complete = format!("{COMMONS}{SAME_SECOND}{COMMONS}{COMMONS}");
+        assert_eq!(log.read(&complete).await, ["ecommons"]);
+        assert!(log.read(&complete).await.is_empty());
+        // A second trim starts a fresh comparison against all three
+        // copies and the new message. Only the fourth copy is new.
+        assert!(log.read("").await.is_empty());
+        let again = format!("{complete}{COMMONS}{NEKTULOS}");
+        assert_eq!(log.read(&again).await, ["ecommons", "nektulos"]);
+    }
+
+    #[tokio::test]
+    async fn a_log_first_seen_later_skips_the_whole_watcher_start_second() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut log = Reader::new(dir.path());
+        log.progress = Progress::new_log(log_time(COMMONS).unwrap());
+        assert!(log.read(&format!("{KAEL}{COMMONS}")).await.is_empty());
+        assert_eq!(
+            log.read(&format!("{KAEL}{COMMONS}{SAME_SECOND}{NEKTULOS}"))
+                .await,
+            ["nektulos"]
+        );
+    }
+
+    #[tokio::test]
+    async fn matching_occurrences_at_startup_are_already_consumed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut log = Reader::new(dir.path());
+        let old = format!("{}{}", KAEL.repeat(6), COMMONS.repeat(20));
+        std::fs::write(&log.path, &old).unwrap();
+        log.progress = seek_to_tail(&log.path, false).unwrap();
+        let trimmed = format!("{}{SAME_SECOND}", COMMONS.repeat(21));
+        assert_eq!(log.read(&trimmed).await, ["ecommons", "nektulos"]);
+    }
+
+    #[test]
+    fn comparison_uses_original_bytes_and_bounds_one_second_of_distinct_lines() {
+        let mut progress = Progress::default();
+        let first = log_time(COMMONS).unwrap();
+        // Both bytes would become the same replacement character in UTF-8.
+        let old = b"one\x80";
+        let other = b"one\x81";
+        assert!(progress.accept(first, old));
+        let rest = vec![b'a'; REREAD_WINDOW as usize - old.len()];
+        assert!(progress.accept(first, &rest));
+        progress.rewind();
+        assert!(progress.accept(first, other));
+        assert!(!progress.accept(first, old));
+        assert!(!progress.accept(first, &rest));
+        assert_eq!(progress.bytes, REREAD_WINDOW);
+        assert_eq!(progress.lines.len(), 2);
+        assert!(progress.accept(log_time(NEKTULOS).unwrap(), other));
+        assert_eq!(progress.bytes, other.len() as u64);
+        assert_eq!(progress.lines.len(), 1);
+    }
+
     #[tokio::test]
     async fn only_the_end_of_a_long_trimmed_log_is_read_again() {
         let dir = tempfile::tempdir().unwrap();
@@ -911,6 +1072,17 @@ mod tests {
         watched.changed.send(path).await.unwrap();
         watched.done().await;
         assert_eq!(watched.add(HERO, NEKTULOS).await, ["nektulos"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_seen_archive_restarts_at_zero_even_if_the_replacement_is_longer() {
+        let mut watched = Watched::new(&[(HERO, COMMONS)]).await;
+        let path = watched.logs.path().join(HERO);
+        std::fs::rename(&path, path.with_extension("old")).unwrap();
+        watched.changed.send(path).await.unwrap();
+        watched.done().await;
+        let fresh = format!("{SAME_SECOND}{NEKTULOS}");
+        assert_eq!(watched.add(HERO, &fresh).await, ["nektulos", "nektulos"]);
     }
 
     #[tokio::test(start_paused = true)]
