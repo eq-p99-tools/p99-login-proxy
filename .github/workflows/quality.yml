@@ -22,6 +22,18 @@ jobs:
       - name: Workspace check
         run: cargo check --workspace --locked
 
+  windows:
+    # Most players are on Windows, and code behind cfg(windows) is not compiled on Linux.
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: eq-p99-tools/release-workflows/actions/rust-ci@v1
+        with:
+          toolchain: file
+      - uses: eq-p99-tools/release-workflows/actions/tauri-checks@v1
+
   frontend:
     runs-on: ubuntu-latest
     defaults:
