@@ -862,7 +862,9 @@ impl AppSupervisor {
                 _ => "Check that you can read and write eqhost.txt and its backup in the EverQuest folder, then restart the proxy.",
             };
             self.snapshot_tx.send_modify(|snap| {
-                snap.bootstrap.eqhost_warning = Some(message.to_owned());
+                let bootstrap = &mut snap.bootstrap;
+                bootstrap.eqhost_warning_id = bootstrap.eqhost_warning_id.wrapping_add(1);
+                bootstrap.eqhost_warning = Some(message.to_owned());
             });
         } else {
             info!(dir = %eq_dir.display(), "eqhost.txt updated for proxy");

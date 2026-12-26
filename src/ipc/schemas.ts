@@ -42,6 +42,7 @@ export const BootstrapStateSchema = z.object({
   ws_error: z.string().nullable().optional().transform((v) => v ?? null),
   startup_error: z.string().nullable().optional().transform((v) => v ?? null),
   eqhost_warning: z.string().nullable().optional(),
+  eqhost_warning_id: z.number().int().nonnegative().optional(),
   listen_address: z.string(),
   listen_port: z.number(),
 });

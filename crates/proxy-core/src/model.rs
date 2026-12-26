@@ -39,6 +39,9 @@ pub struct BootstrapState {
     /// A failed host switch can precede the window's first snapshot.
     #[serde(default)]
     pub eqhost_warning: Option<String>,
+    /// Changes only on a fresh failure, even if the message stays the same.
+    #[serde(default)]
+    pub eqhost_warning_id: u32,
     pub listen_address: String,
     pub listen_port: u16,
 }
@@ -54,6 +57,7 @@ impl Default for BootstrapState {
             ws_error: None,
             startup_error: None,
             eqhost_warning: None,
+            eqhost_warning_id: 0,
             listen_address: "127.0.0.1".to_string(),
             listen_port: 6998,
         }

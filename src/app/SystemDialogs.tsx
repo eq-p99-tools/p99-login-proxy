@@ -37,6 +37,7 @@ export function SystemDialogs() {
   const wsState = useRuntimeStore((s) => s.runtime?.bootstrap.ws_state);
   const wsError = useRuntimeStore((s) => s.runtime?.bootstrap.ws_error);
   const hostWarning = useRuntimeStore((s) => s.runtime?.bootstrap.eqhost_warning);
+  const hostWarningId = useRuntimeStore((s) => s.runtime?.bootstrap.eqhost_warning_id);
   const startupError = useRuntimeStore((s) => s.runtime?.bootstrap.startup_error);
   const connectionErrorShownRef = useRef(false);
   const startupErrorShownRef = useRef(false);
@@ -95,7 +96,7 @@ export function SystemDialogs() {
       const rest = current.filter((entry) => !entry.hostWarning);
       return warning ? [...rest, { ...warning, hostWarning: true }] : rest;
     });
-  }, [hostWarning]);
+  }, [hostWarning, hostWarningId]);
 
   const current = queue[0] ?? null;
 
