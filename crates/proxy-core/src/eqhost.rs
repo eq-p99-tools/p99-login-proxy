@@ -334,6 +334,25 @@ mod tests {
     }
 
     #[test]
+    fn a_mixed_file_without_a_backup_keeps_the_other_host() {
+        let dir = test_dir();
+        EqHostWriter::write_eqhost(dir.path(), &format!("{PROXY}Host=other.example:6991\n"))
+            .unwrap();
+        disable(&dir).unwrap();
+        assert_restored(&dir, "[LoginServer]\nHost=other.example:6991\n");
+    }
+
+    #[test]
+    fn an_unreadable_backup_cannot_be_mistaken_for_a_missing_backup() {
+        let dir = test_dir();
+        EqHostWriter::write_eqhost(dir.path(), PROXY).unwrap();
+        std::fs::create_dir(dir.path().join("eqhost.txt.bak")).unwrap();
+        assert!(disable(&dir).is_err());
+        assert_eq!(EqHostWriter::read_eqhost(dir.path()).unwrap(), PROXY);
+        assert!(dir.path().join("eqhost.txt.bak").is_dir());
+    }
+
+    #[test]
     fn disable_without_backup_writes_default_login_server() {
         let dir = test_dir();
         EqHostWriter::write_eqhost(dir.path(), "[LoginServer]\nHost=127.0.0.1:5998\n").unwrap();
