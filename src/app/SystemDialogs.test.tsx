@@ -86,6 +86,36 @@ describe("SystemDialogs", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
+  it("warns once about a failed host change without shutting down and clears stale warnings", async () => {
+    const client = new MockClient();
+    const shutdown = vi.spyOn(client, "requestShutdown");
+    const state = await client.getRuntimeState();
+    const message = "Check write access to eqhost.txt.";
+    const failed = { ...state, bootstrap: { ...state.bootstrap, eqhost_warning: message } };
+    vi.spyOn(client, "getRuntimeState").mockResolvedValue(failed);
+    render(<AppProviders client={client}><SystemDialogs /></AppProviders>);
+
+    expect(await screen.findByText(message)).toBeTruthy();
+    expect(screen.getByRole("img", { name: "Warning" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+    emit("runtime-state", failed);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(shutdown).not.toHaveBeenCalled();
+
+    emit("runtime-state", state);
+    emit("show-modal", entry());
+    emit("runtime-state", failed);
+    expect(screen.getByText("SSO Login Rejected")).toBeTruthy();
+    emit("runtime-state", state);
+    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    emit("runtime-state", failed);
+    expect(await screen.findByText(message)).toBeTruthy();
+    emit("runtime-state", state);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(shutdown).not.toHaveBeenCalled();
+  });
+
   it("ignores malformed payloads", async () => {
     renderDialogs();
     await waitFor(() => expect(listeners.has("show-modal")).toBe(true));
