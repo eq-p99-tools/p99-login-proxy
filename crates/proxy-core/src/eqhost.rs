@@ -231,6 +231,108 @@ mod tests {
         dir
     }
 
+    const PROXY: &str = "[LoginServer]\nHost=127.0.0.1:6790\n";
+    const OLD: &str = "# original\n[LoginServer]\nHost=old.example:6001\n";
+    const EDIT: &str = "[LoginServer]\r\n# updated\r\nHost=new.example:6002";
+
+    fn files(current: &str, backup: &str, seconds: u64) -> TempDir {
+        let dir = test_dir();
+        for (name, text, age) in [
+            ("eqhost.txt", current, seconds),
+            ("eqhost.txt.bak", backup, 10),
+        ] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, text).unwrap();
+            let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000 + age);
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(time)
+                .unwrap();
+        }
+        dir
+    }
+
+    fn disable(dir: &TempDir) -> Result<(), EqHostError> {
+        EqHostWriter::disable_proxy(dir.path(), "login.example", 6000)
+    }
+
+    fn assert_restored(dir: &TempDir, expected: &str) {
+        assert_eq!(
+            std::fs::read(dir.path().join("eqhost.txt")).unwrap(),
+            expected.as_bytes()
+        );
+        assert!(!dir.path().join("eqhost.txt.bak").exists());
+    }
+
+    #[test]
+    fn automatic_restore_keeps_a_newer_direct_file_and_favors_edits_on_a_tie() {
+        for seconds in [20, 10] {
+            let dir = files(EDIT, OLD, seconds);
+            disable(&dir).unwrap();
+            assert_restored(&dir, EDIT);
+        }
+    }
+
+    #[test]
+    fn enabling_with_an_old_backup_keeps_the_new_direct_server_across_a_cycle() {
+        let dir = files(EDIT, OLD, 20);
+        EqHostWriter::enable_proxy(dir.path(), "127.0.0.1", 6790, "login.example", 6000).unwrap();
+        assert_eq!(EqHostWriter::read_eqhost(dir.path()).unwrap(), PROXY);
+        disable(&dir).unwrap();
+        assert_restored(&dir, EDIT);
+    }
+
+    #[test]
+    fn keep_newer_lines_and_remove_only_the_active_proxy_endpoint() {
+        let edited = "\u{feff}[LoginServer]\r\n# Host=127.0.0.1:6790\r\n \
+            hOsT=LOCALHOST:6790 \r\nHost=127.0.0.1:6791\r\nHost=127.0.0.1:6790\r\nOther=kept";
+        let dir = files(edited, OLD, 20);
+        disable(&dir).unwrap();
+        assert_restored(
+            &dir,
+            "\u{feff}[LoginServer]\r\n# Host=127.0.0.1:6790\r\nHost=127.0.0.1:6791\r\nOther=kept",
+        );
+    }
+
+    #[test]
+    fn keep_new_comments_when_the_only_active_server_is_the_proxy() {
+        let dir = files(
+            "# new\r\n[LoginServer]\r\nHost=127.0.0.1:6790\r\nReserved=1",
+            OLD,
+            20,
+        );
+        disable(&dir).unwrap();
+        assert_restored(
+            &dir,
+            "# new\r\n[LoginServer]\r\nHost=old.example:6001\r\nReserved=1",
+        );
+    }
+
+    #[test]
+    fn an_untouched_proxy_or_an_older_file_still_restores_the_backup() {
+        for (body, seconds) in [(PROXY, 20), (PROXY, 10), (EDIT, 0)] {
+            let dir = files(body, OLD, seconds);
+            disable(&dir).unwrap();
+            assert_restored(&dir, OLD);
+        }
+    }
+
+    #[test]
+    fn restore_does_not_reinstate_the_proxy_from_an_old_mixed_backup() {
+        let dir = files(PROXY, &format!("{OLD}Host=localhost:6790\n"), 20);
+        disable(&dir).unwrap();
+        assert_restored(&dir, OLD);
+    }
+
+    #[test]
+    fn an_explicit_restore_takes_the_backup_even_over_newer_edits() {
+        let dir = files(EDIT, OLD, 20);
+        EqHostWriter::restore_from_backup(dir.path()).unwrap();
+        assert_restored(&dir, OLD);
+    }
+
     #[test]
     fn disable_without_backup_writes_default_login_server() {
         let dir = test_dir();
