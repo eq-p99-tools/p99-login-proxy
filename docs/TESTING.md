@@ -78,12 +78,6 @@ unchanged, check that your original `eqhost.txt` returns. Then try editing the
 file while the proxy runs. Keep a comment, add a different `Host=` line and
 check that only the proxy's active line disappears when you stop it.
 
-With the proxy stopped, use a disposable folder and put a non-UTF-8 byte in
-a setting in `eqhost.txt`. Start the proxy. Check that a warning explains
-what to fix and that **OK** leaves the proxy running. Repair the setting
-and restart. Check that the warning is gone and **EQ Config** reports
-the host change. Repeat with a folder where the file cannot be written.
-
 On startup and shutdown, an edited file wins over `eqhost.txt.bak` unless
 the backup is strictly newer. Equal or unavailable modification times favor
 the edits. Try a newer file that only points to `127.0.0.1` or `localhost` on
@@ -93,6 +87,16 @@ old loopback address, both stay. Accented comments in older files keep their
 original bytes. Without a direct server line, the proxy uses the first direct
 host from the backup or the configured login server. An unreadable file stops the
 automatic change. **Restore Backup** explicitly chooses the backup instead.
+
+### 6. Check the host file warning
+
+With the proxy stopped, use a disposable folder and put a non-UTF-8 byte in
+a setting in `eqhost.txt`. Start the proxy. Check that a warning explains
+what to fix and that **OK** leaves the proxy running. Repair the setting
+and restart. Check that the warning is gone and **EQ Config** reports
+the host change. Repeat with a folder where the file cannot be written.
+
+![Warning about an unreadable setting in the host file or its backup](eqhost-warning.png)
 
 ## Logs & debugging
 

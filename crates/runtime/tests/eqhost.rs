@@ -72,6 +72,13 @@ async fn eqhost_leads_to_the_proxy_only_in_its_folder_and_while_it_runs() {
     assert_eq!(warning(&supervisor), None);
     assert_eq!(through_proxy(), [true, false]);
 
+    // A fresh start with readable settings still switches automatically.
+    supervisor.stop_proxy().await;
+    assert_eq!(through_proxy(), [false, false]);
+    supervisor.start_proxy().await.unwrap();
+    assert_eq!(warning(&supervisor), None);
+    assert_eq!(through_proxy(), [true, false]);
+
     supervisor.set_eq_directory(Some(folders[1].clone()));
     assert_eq!(through_proxy(), [false, true]);
 
