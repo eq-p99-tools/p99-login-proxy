@@ -1,10 +1,33 @@
+use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::RwLock;
 use std::time::Duration;
 
 use notify_debouncer_mini::{new_debouncer, DebounceEventResult, DebouncedEventKind};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use tracing::warn;
+
+use crate::websocket::SsoClient;
+
+/// Whether the SSO backend and the local list know a character, given its
+/// lowercase name.
+pub(crate) fn character_is_tracked(
+    char_lc: &str,
+    sso: Option<&SsoClient>,
+    local_character_names: &RwLock<HashSet<String>>,
+) -> (bool, bool) {
+    let in_sso = sso.is_some_and(|client| {
+        client
+            .cache()
+            .try_read()
+            .is_ok_and(|cache| cache.characters_cached.contains(char_lc))
+    });
+    let in_local = local_character_names
+        .read()
+        .is_ok_and(|names| names.contains(char_lc));
+    (in_sso, in_local)
+}
 
 /// `notify-debouncer-mini` emits `AnyContinuous` while events for a path are
 /// still arriving, then `Any` once the path has been quiet for the debounce

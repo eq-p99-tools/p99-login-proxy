@@ -16,7 +16,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
 use crate::events::AppEvent;
-use crate::watchers::{is_finished_write, WatcherHandle};
+use crate::watchers::{character_is_tracked, is_finished_write, WatcherHandle};
 use crate::websocket::SsoClient;
 
 pub struct InventoryWatcherHandle {
@@ -86,25 +86,6 @@ async fn run_inventory_loop(
             }
         }
     }
-}
-
-fn character_is_tracked(
-    char_lc: &str,
-    sso: Option<&SsoClient>,
-    local_character_names: &Arc<RwLock<HashSet<String>>>,
-) -> (bool, bool) {
-    let in_sso = sso.is_some_and(|client| {
-        client
-            .cache()
-            .try_read()
-            .ok()
-            .is_some_and(|g| g.characters_cached.contains(char_lc))
-    });
-    let in_local = local_character_names
-        .read()
-        .ok()
-        .is_some_and(|names| names.contains(char_lc));
-    (in_sso, in_local)
 }
 
 async fn handle_inventory_event(
