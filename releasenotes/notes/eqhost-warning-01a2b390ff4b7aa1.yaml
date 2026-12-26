@@ -1,0 +1,2 @@
+fixes:
+  - "If the proxy starts but cannot update `eqhost.txt`, a warning now explains what to check. This applies to both local and SSO accounts."
