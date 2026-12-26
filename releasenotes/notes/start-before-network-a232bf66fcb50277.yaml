@@ -1,0 +1,2 @@
+fixes:
+  - "The proxy now starts even if the network isn't up yet, for example when you sign in, and connects as soon as it can. Before, it said that another instance might be running, and closing that message closed the app."

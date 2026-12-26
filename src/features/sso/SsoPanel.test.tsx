@@ -191,4 +191,30 @@ describe("SsoPanel", () => {
     const savedNames = save.mock.calls[0][0].map((account) => account.name).sort();
     expect(savedNames).toEqual(["alpha", "beta"]);
   });
+
+  it("does not replace an account when one with the same name is added", async () => {
+    const client = new MockClient();
+    client.setMockLocalData({
+      accounts: [{ alias: "alpha", username: "Alpha", password: "one" }],
+      characters: [],
+    });
+    const save = vi.spyOn(client, "saveLocalData");
+    render(
+      <AppProviders client={client}>
+        <SsoPanel />
+      </AppProviders>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Local Accounts" }));
+    await screen.findByText("Alpha");
+    expect(screen.queryByText("alpha")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Add Account" }));
+    fireEvent.change(screen.getByPlaceholderText("myaccount1"), { target: { value: "alpha" } });
+    fireEvent.change(screen.getByPlaceholderText("myPassword1"), { target: { value: "two" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(await screen.findByText(/Account "alpha" already exists/)).toBeTruthy();
+    expect(save).not.toHaveBeenCalled();
+  });
 });

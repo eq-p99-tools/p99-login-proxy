@@ -105,6 +105,87 @@ fn fixture_round_trip_preserves_unknown_ini_content() {
 }
 
 #[test]
+fn settings_in_the_windows_encoding_survive_a_save() {
+    // Up to 1.3, v1 wrote its files in the Windows encoding.
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("proxyconfig.ini");
+    std::fs::write(
+        &path,
+        b"[DEFAULT]\r\neq_directory = C:\\Jos\xe9\\EverQuest\r\n\r\n[api_tokens]\r\nKingdom = token\r\n",
+    )
+    .unwrap();
+
+    let mut cfg = parse_proxyconfig_ini(&path).unwrap();
+    assert_eq!(cfg.eq_directory.as_deref(), Some(r"C:\José\EverQuest"));
+    cfg.listen_port = 6800;
+    write_proxyconfig_ini(&path, &cfg).unwrap();
+
+    let saved = parse_proxyconfig_ini(&path).unwrap();
+    assert_eq!(saved.listen_port, 6800);
+    assert_eq!(saved.eq_directory, cfg.eq_directory);
+    assert_eq!(saved.api_tokens, cfg.api_tokens);
+    assert_eq!(saved.api_tokens["Kingdom"], "token");
+}
+
+#[test]
+fn settings_with_a_byte_order_mark_survive_a_save() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("proxyconfig.ini");
+    std::fs::write(&path, "\u{feff}[DEFAULT]\nlisten_port = 6790\n").unwrap();
+
+    let cfg = parse_proxyconfig_ini(&path).unwrap();
+    write_proxyconfig_ini(&path, &cfg).unwrap();
+
+    assert_eq!(parse_proxyconfig_ini(&path).unwrap().listen_port, 6790);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_save_never_replaces_settings_it_cannot_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("proxyconfig.ini");
+    std::fs::write(&path, "[DEFAULT]\nlisten_port = 6790\nmine = kept\n").unwrap();
+    let allow = |mode| {
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+
+    allow(0o200);
+    // Root reads it all the same, and saves without losing anything.
+    let _ = write_proxyconfig_ini(&path, &ConfigFileV1::default());
+    allow(0o600);
+
+    assert!(std::fs::read_to_string(&path)
+        .unwrap()
+        .contains("mine = kept"));
+}
+
+#[test]
+fn accounts_load_from_the_files_v1_accepted() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("local_accounts.csv");
+    // v1's Windows encoding, a line that is no account, and one without aliases
+    std::fs::write(
+        &path,
+        b"name,password,aliases\n# mine\nmain,secret,c\x9cur\nbob,hunter2\n",
+    )
+    .unwrap();
+    let mut accounts = load_local_accounts(&path).unwrap().rows_for_csv();
+    accounts.sort();
+    let account = |name: &str, password: &str, aliases: &[&str]| {
+        let aliases = aliases.iter().map(ToString::to_string).collect();
+        (name.to_string(), password.to_string(), aliases)
+    };
+    assert_eq!(
+        accounts,
+        [
+            account("bob", "hunter2", &[]),
+            account("main", "secret", &["cœur"])
+        ]
+    );
+}
+
+#[test]
 fn custom_backend_resolves_api_url_and_dropdown() {
     let ini_path = fixture_dir().join("proxyconfig.ini");
     let mut cfg = parse_proxyconfig_ini(&ini_path).unwrap();

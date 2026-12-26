@@ -1,10 +1,12 @@
+use std::path::{Path, PathBuf};
+
 use proxy_core::accounts::LocalAccountStore;
 use proxy_core::{
     config_file_path, list_sso_backend_options, load_config_file, save_config_file,
     save_local_accounts, save_local_characters, try_load_local_data, ConfigFileV1, EqHostWriter,
     ProxyMode,
 };
-use runtime::{LogLine, RuntimeStateView};
+use runtime::{LogLine, RuntimeSnapshot};
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -106,20 +108,18 @@ fn replacement_account_store(
         if password.is_empty() {
             return Err(format!("password required for new account '{name}'"));
         }
-        replacement.insert(
-            name.to_string(),
-            name.to_string(),
-            SecretString::from(password.clone()),
-        );
-        for alias in row.aliases {
-            let alias = alias.trim();
-            if !alias.is_empty() {
-                replacement.insert(
-                    alias.to_string(),
-                    name.to_string(),
-                    SecretString::from(password.clone()),
-                );
+        let aliases = row.aliases.iter().map(|alias| alias.trim());
+        for key in std::iter::once(name).chain(aliases.filter(|alias| !alias.is_empty())) {
+            if let Some((owner, _)) = replacement.resolve(key) {
+                if owner != name {
+                    return Err(format!("'{key}' is already used by account '{owner}'"));
+                }
             }
+            replacement.insert(
+                key.to_string(),
+                name.to_string(),
+                SecretString::from(password.clone()),
+            );
         }
     }
     Ok(replacement)
@@ -377,6 +377,31 @@ mod local_account_tests {
     }
 
     #[test]
+    fn a_name_or_alias_belongs_to_one_account() {
+        for (first, second) in [
+            (
+                row("main", "secret1", &[]),
+                row("alt", "secret2", &["Main"]),
+            ),
+            (
+                row("alt", "secret2", &["Main"]),
+                row("main", "secret1", &[]),
+            ),
+            (
+                row("main", "secret1", &["bank"]),
+                row("alt", "secret2", &["bank"]),
+            ),
+            (row("main", "secret1", &[]), row("Main", "secret2", &[])),
+        ] {
+            let error = replacement_account_store(vec![first, second], &Default::default());
+            assert!(error.unwrap_err().contains("is already used by account"));
+        }
+
+        let own_name = row("Main", "secret1", &["main", "bank", "Bank"]);
+        assert!(replacement_account_store(vec![own_name], &Default::default()).is_ok());
+    }
+
+    #[test]
     fn replacement_requires_password_for_renamed_account() {
         let existing = replacement_account_store(
             vec![row("oldname", "secret", &[])],
@@ -471,22 +496,33 @@ pub async fn set_eq_directory(
         Some(path.trim().to_string())
     };
     save_config_file(&config_path, &file).map_err(|e| e.to_string())?;
+    let eq_directory = file.eq_directory.map(PathBuf::from);
+    let without_log = eq_directory
+        .clone()
+        .filter(|dir| !proxy_core::ensure_eqclient_log_enabled(dir));
     {
         let mut sup = state.supervisor.lock().await;
-        let eq_directory = file.eq_directory.as_ref().map(std::path::PathBuf::from);
-        if let Some(ref dir) = eq_directory {
-            if !proxy_core::ensure_eqclient_log_enabled(dir) {
-                return Err(format!(
-                    "Could not enable Log=TRUE in {}. Check file permissions.",
-                    dir.join("eqclient.ini").display()
-                ));
-            }
-        }
         sup.set_eq_directory(eq_directory);
         sup.reconnect_sso().await;
         sup.touch_snapshot();
     }
+    // The proxy works without the log, so this doesn't keep the folder out.
+    if let Some(dir) = without_log {
+        return Err(format!(
+            "Could not enable Log=TRUE in {}. Check file permissions.",
+            dir.join("eqclient.ini").display()
+        ));
+    }
     get_eq_settings(state).await
+}
+
+/// The EverQuest folder, from the program the player picked in it.
+fn eq_directory_of(program: &Path) -> Result<String, String> {
+    let name = program.file_name().unwrap_or_default();
+    match program.parent() {
+        Some(dir) if name.eq_ignore_ascii_case("eqgame.exe") => Ok(dir.display().to_string()),
+        _ => Err("Please select eqgame.exe. Other programs are not accepted.".into()),
+    }
 }
 
 #[tauri::command]
@@ -502,17 +538,29 @@ pub async fn browse_eq_executable(app: AppHandle) -> Result<Option<String>, Stri
         .set_parent(&window)
         .add_filter("EverQuest", &["exe"])
         .blocking_pick_file();
-    Ok(picked.map(|p| {
-        let s = p.to_string();
-        if s.to_ascii_lowercase().ends_with("eqgame.exe") {
-            std::path::Path::new(&s)
-                .parent()
-                .map(|d| d.display().to_string())
-                .unwrap_or(s)
-        } else {
-            s
+    picked
+        .map(|program| eq_directory_of(Path::new(&program.to_string())))
+        .transpose()
+}
+
+#[cfg(test)]
+mod eq_directory_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_client_leads_to_its_folder() {
+        let folder = |program| eq_directory_of(Path::new(program));
+        assert_eq!(
+            folder("/games/EverQuest/EQGame.exe").unwrap(),
+            "/games/EverQuest"
+        );
+        for other in [
+            "/games/EverQuest/LaunchPad.exe",
+            "/games/EverQuest/not-eqgame.exe",
+        ] {
+            assert!(folder(other).unwrap_err().contains("eqgame.exe"));
         }
-    }))
+    }
 }
 
 #[tauri::command]
@@ -593,27 +641,7 @@ pub async fn open_eq_folder(app: AppHandle, state: State<'_, AppState>) -> Resul
 
 #[tauri::command]
 pub async fn launch_everquest(state: State<'_, AppState>) -> Result<(), String> {
-    launch_everquest_from_state(state).await
-}
-
-pub async fn launch_everquest_from_state(state: State<'_, AppState>) -> Result<(), String> {
     let (dir, launch_admin) = {
-        let sup = state.supervisor.lock().await;
-        let dir = sup
-            .eq_directory()
-            .cloned()
-            .ok_or("EverQuest directory not configured")?;
-        let launch_admin = proxy_core::load_config()
-            .map(|f| f.launch_admin)
-            .unwrap_or(true);
-        (dir, launch_admin)
-    };
-    launch_everquest_at(&dir, launch_admin)
-}
-
-pub async fn launch_everquest_from_app(app: AppHandle) -> Result<(), String> {
-    let (dir, launch_admin) = {
-        let state = app.state::<AppState>();
         let sup = state.supervisor.lock().await;
         let dir = sup
             .eq_directory()
@@ -824,20 +852,15 @@ pub async fn clear_sso_token(state: State<'_, AppState>) -> Result<SsoStatusView
 }
 
 #[tauri::command]
-pub fn get_runtime_state(state: State<'_, AppState>) -> RuntimeStateView {
-    let snap = state.runtime_state();
-    RuntimeStateView {
-        bootstrap: snap.bootstrap,
-        proxy: snap.proxy,
-        stats: snap.stats,
-    }
+pub fn get_runtime_state(state: State<'_, AppState>) -> RuntimeSnapshot {
+    state.runtime_state()
 }
 
 #[tauri::command]
 pub async fn set_proxy_mode_selection(
     mode: String,
     state: State<'_, AppState>,
-) -> Result<RuntimeStateView, String> {
+) -> Result<RuntimeSnapshot, String> {
     let parsed = match mode.as_str() {
         "enabled_sso" => ProxyMode::EnabledSso,
         "enabled_proxy_only" => ProxyMode::EnabledProxyOnly,
@@ -846,27 +869,17 @@ pub async fn set_proxy_mode_selection(
     };
     let mut sup = state.supervisor.lock().await;
     sup.set_proxy_mode_selection(parsed).await?;
-    let snap = sup.runtime_state();
-    Ok(RuntimeStateView {
-        bootstrap: snap.bootstrap,
-        proxy: snap.proxy,
-        stats: snap.stats,
-    })
+    Ok(sup.runtime_state())
 }
 
 #[tauri::command]
 pub async fn update_listen_port(
     listen_port: u16,
     state: State<'_, AppState>,
-) -> Result<RuntimeStateView, String> {
+) -> Result<RuntimeSnapshot, String> {
     let mut sup = state.supervisor.lock().await;
     sup.update_listen_port(listen_port).await?;
-    let snap = sup.runtime_state();
-    Ok(RuntimeStateView {
-        bootstrap: snap.bootstrap,
-        proxy: snap.proxy,
-        stats: snap.stats,
-    })
+    Ok(sup.runtime_state())
 }
 
 #[tauri::command]

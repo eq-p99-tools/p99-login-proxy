@@ -158,6 +158,8 @@ pub fn run_with_launcher_control(control: Option<std::ffi::OsString>) {
                     tracing::warn!("Could not start launcher quit listener: {error}");
                 }
             }
+            #[cfg(unix)]
+            tauri::async_runtime::spawn(tray::exit_on_signal(app.handle().clone()));
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -217,8 +219,13 @@ pub fn run_with_launcher_control(control: Option<std::ffi::OsString>) {
             commands::get_modals,
             commands::acknowledge_modals,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while running tauri application")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                tray::finish(app);
+            }
+        });
 }
 
 #[cfg(test)]

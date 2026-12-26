@@ -8,7 +8,7 @@ use tauri::{
     AppHandle, Manager,
 };
 
-use crate::commands::{hide_window, launch_everquest_from_app, show_window};
+use crate::commands::{hide_window, launch_everquest, show_window};
 use crate::icons::{disable_ui_updates, initial_tray_icon, ui_updates_enabled, TRAY_ID};
 use crate::notifications::notify_minimized_to_tray;
 use crate::state::AppState;
@@ -127,7 +127,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<bool> {
             "launch_eq" => {
                 let app = app.clone();
                 tauri::async_runtime::spawn(async move {
-                    if let Err(e) = launch_everquest_from_app(app).await {
+                    if let Err(e) = launch_everquest(app.state()).await {
                         tracing::warn!(error = %e, "Launch EverQuest from tray failed");
                     }
                 });
@@ -230,4 +230,29 @@ pub fn request_app_exit(app: AppHandle) {
         shutdown_supervisor(&app).await;
         app.exit(0);
     });
+}
+
+/// The end of the app, however it came about. When Windows ends the session,
+/// or on Quit and at logout on macOS, nothing has stopped the proxy before.
+pub fn finish(app: &AppHandle) {
+    if ui_updates_enabled() {
+        disable_ui_updates();
+        tauri::async_runtime::block_on(shutdown_supervisor(app));
+    }
+}
+
+#[cfg(unix)]
+pub async fn exit_on_signal(app: AppHandle) {
+    use tokio::signal::unix::{signal, SignalKind};
+    let (Ok(mut interrupt), Ok(mut terminate)) = (
+        signal(SignalKind::interrupt()),
+        signal(SignalKind::terminate()),
+    ) else {
+        return;
+    };
+    tokio::select! {
+        _ = interrupt.recv() => {}
+        _ = terminate.recv() => {}
+    }
+    request_app_exit(app);
 }

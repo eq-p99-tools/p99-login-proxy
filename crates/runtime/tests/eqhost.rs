@@ -1,0 +1,57 @@
+//! The supervisor finds its files through the working directory, so this test
+//! needs a process of its own.
+
+use proxy_core::{save_config_file, ConfigFileV1, ProxyMode};
+use runtime::AppSupervisor;
+use tokio::net::UdpSocket;
+
+#[tokio::test]
+async fn eqhost_leads_to_the_proxy_only_in_its_folder_and_while_it_runs() {
+    keyring::set_default_credential_builder(keyring::mock::default_credential_builder());
+    let dir = tempfile::tempdir().unwrap();
+    std::env::set_current_dir(dir.path()).unwrap();
+    let direct = "[LoginServer]\nHost=login.eqemulator.net:5998\n";
+    let folders = ["first", "second"].map(|name| dir.path().join(name));
+    for folder in &folders {
+        std::fs::create_dir(folder).unwrap();
+        std::fs::write(folder.join("eqhost.txt"), direct).unwrap();
+        std::fs::write(folder.join("eqgame.exe"), "").unwrap();
+    }
+    let through_proxy = || {
+        folders
+            .each_ref()
+            .map(|folder| std::fs::read_to_string(folder.join("eqhost.txt")).unwrap() != direct)
+    };
+
+    let old = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let taken = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let mut file = ConfigFileV1 {
+        eq_directory: Some(folders[0].display().to_string()),
+        listen_port: old.local_addr().unwrap().port(),
+        upstream_host: "127.0.0.1".into(),
+        // Without a token for this name, nothing connects to an SSO service.
+        sso_backend: "eqhost test".into(),
+        ..Default::default()
+    };
+    file.sso_backends
+        .insert(file.sso_backend.clone(), "http://127.0.0.1:9".into());
+    save_config_file("proxyconfig.ini".as_ref(), &file).unwrap();
+    drop(old);
+
+    let (mut supervisor, _snapshots, _events) = AppSupervisor::new();
+    supervisor
+        .set_proxy_mode_selection(ProxyMode::EnabledProxyOnly)
+        .await
+        .unwrap();
+    assert_eq!(through_proxy(), [true, false]);
+
+    supervisor.set_eq_directory(Some(folders[1].clone()));
+    assert_eq!(through_proxy(), [false, true]);
+
+    let port = taken.local_addr().unwrap().port();
+    assert!(supervisor.update_listen_port(port).await.is_err());
+    assert_eq!(through_proxy(), [false, false]);
+
+    // Windows can't delete the working directory.
+    std::env::set_current_dir(std::env::temp_dir()).unwrap();
+}

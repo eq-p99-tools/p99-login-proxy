@@ -1,0 +1,2 @@
+fixes:
+  - "Settings and local accounts from version 1 now load when they contain letters such as é or ü, or an account without aliases. Before, **Local Accounts** could be empty, or your settings could be replaced with the defaults."

@@ -1,0 +1,3 @@
+fixes:
+  - "EverQuest can still log in without the proxy if another program already uses the port you enter under **Listening on**."
+  - "After you choose another EverQuest folder while the proxy runs, that EverQuest logs in through the proxy, and the one in the old folder without it. Before, the old one could no longer log in once you closed the app."

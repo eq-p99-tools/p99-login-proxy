@@ -184,7 +184,7 @@ export function SsoPanel() {
     const byUser = new Map<string, { aliases: string[]; password: string }>();
     for (const row of localData.accounts) {
       const entry = byUser.get(row.username) ?? { aliases: [], password: row.password };
-      if (row.alias !== row.username) {
+      if (row.alias.toLowerCase() !== row.username.toLowerCase()) {
         entry.aliases.push(row.alias);
       }
       byUser.set(row.username, entry);
@@ -248,6 +248,11 @@ export function SsoPanel() {
     const name = editAccountName.trim();
     if (!name) {
       setError("Account name is required");
+      return;
+    }
+    const sameName = (r: { name: string }) => r.name.toLowerCase() === name.toLowerCase();
+    if (accountDialog === "add" && allLocalAccountRows.some(sameName)) {
+      setError(`Account "${name}" already exists`);
       return;
     }
     if (!accountPassword) {

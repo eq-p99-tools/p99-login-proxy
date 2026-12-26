@@ -1,0 +1,2 @@
+fixes:
+  - "The SSO account list no longer stands still after the computer slept or changed networks. The proxy now notices within about a minute that its connection is gone and connects again."
