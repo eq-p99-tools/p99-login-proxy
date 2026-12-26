@@ -117,6 +117,13 @@ struct Occurrences {
 }
 
 impl Progress {
+    fn new_log(started: NaiveDateTime) -> Self {
+        Self {
+            newest: Some(started),
+            ..Self::default()
+        }
+    }
+
     fn rewind(&mut self) {
         self.rereading = true;
         for count in self.lines.values_mut() {
@@ -292,11 +299,7 @@ async fn run_watcher_loop(
                         if latest_log.as_ref() == Some(&path) {
                             // It wasn't there at the start. It can still hold old lines, if
                             // someone moved it here.
-                            let new_log = Progress {
-                                newest: Some(started),
-                                ..Progress::default()
-                            };
-                            let progress = progress.entry(path.clone()).or_insert(new_log);
+                            let progress = progress.entry(path.clone()).or_insert_with(|| Progress::new_log(started));
                             let line_ctx = LineContext {
                                 watcher: &ctx,
                                 current_zones: &mut current_zones,
@@ -938,6 +941,19 @@ mod tests {
         assert!(log.read("").await.is_empty());
         let again = format!("{complete}{COMMONS}{NEKTULOS}");
         assert_eq!(log.read(&again).await, ["ecommons", "nektulos"]);
+    }
+
+    #[tokio::test]
+    async fn a_log_first_seen_later_skips_the_whole_watcher_start_second() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut log = Reader::new(dir.path());
+        log.progress = Progress::new_log(log_time(COMMONS).unwrap());
+        assert!(log.read(&format!("{KAEL}{COMMONS}")).await.is_empty());
+        assert_eq!(
+            log.read(&format!("{KAEL}{COMMONS}{SAME_SECOND}{NEKTULOS}"))
+                .await,
+            ["nektulos"]
+        );
     }
 
     #[tokio::test]
