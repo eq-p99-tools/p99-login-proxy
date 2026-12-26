@@ -231,3 +231,28 @@ pub fn request_app_exit(app: AppHandle) {
         app.exit(0);
     });
 }
+
+/// The end of the app, however it came about. When Windows ends the session,
+/// or on Quit and at logout on macOS, nothing has stopped the proxy before.
+pub fn finish(app: &AppHandle) {
+    if ui_updates_enabled() {
+        disable_ui_updates();
+        tauri::async_runtime::block_on(shutdown_supervisor(app));
+    }
+}
+
+#[cfg(unix)]
+pub async fn exit_on_signal(app: AppHandle) {
+    use tokio::signal::unix::{signal, SignalKind};
+    let (Ok(mut interrupt), Ok(mut terminate)) = (
+        signal(SignalKind::interrupt()),
+        signal(SignalKind::terminate()),
+    ) else {
+        return;
+    };
+    tokio::select! {
+        _ = interrupt.recv() => {}
+        _ = terminate.recv() => {}
+    }
+    request_app_exit(app);
+}

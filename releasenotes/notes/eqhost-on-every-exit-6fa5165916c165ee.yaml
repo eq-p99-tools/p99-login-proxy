@@ -1,0 +1,2 @@
+fixes:
+  - "Your login server settings (`eqhost.txt`) are now also restored when you shut down or sign out of Windows, or quit the proxy with Cmd+Q on macOS. Before, EverQuest couldn't log in without the proxy afterwards."
