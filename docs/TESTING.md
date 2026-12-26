@@ -28,7 +28,7 @@ Run `npm run tauri dev` and verify:
 7. **Tray** — Show/Hide label, Launch EQ, Check Updates, dynamic tooltip, double-click toggle, minimize notification
 8. **Icons** — tray/window icon changes with proxy mode (blue/orange/red) and Kingdom backend
 9. **Persistence** — restart app: proxy mode, token, dark mode, always-on-top, launch settings restored
-10. **Exit** — tray Exit restores eqhost.txt from backup when proxy was enabled. So do signing out of Windows, Quit (Cmd+Q) on macOS, and Ctrl+C or SIGTERM on Linux and macOS
+10. **Exit** — tray Exit removes the proxy from `eqhost.txt` and keeps newer edits. So do signing out of Windows, Quit (Cmd+Q) on macOS, and Ctrl+C or SIGTERM on Linux and macOS
 11. **Portable files** — settings update exe-adjacent `proxyconfig.ini` on Windows/Linux; on macOS they use `~/Library/Application Support/P99LoginProxy`. Token values migrate to the keyring and disappear from the INI; CSVs and `proxy.log` use the same config directory
 12. **Updater** — Windows: `P99LoginProxy-{version}.zip` replaces `P99LoginProxy.exe`, keeps a versioned backup, and relaunches. Linux AppImage: `P99LoginProxy-{version}-x86_64.AppImage` replaces the current `$APPIMAGE` path and relaunches. macOS: `P99LoginProxy-{version}-universal.dmg` replaces the installed `.app` and relaunches.
 
@@ -73,7 +73,16 @@ With **Proxy Only** mode, credentials pass through unchanged.
 
 ### 5. Stop
 
-Set Proxy Mode to **Disabled** or use tray **Exit** (restores eqhost backup).
+Set Proxy Mode to **Disabled** or use tray **Exit**. With the proxy's file
+unchanged, check that your original `eqhost.txt` returns. Then try editing the
+file while the proxy runs. Keep a comment, add a different `Host=` line and
+check that only the proxy's active line disappears when you stop it.
+
+On startup and shutdown, an edited file wins over `eqhost.txt.bak` unless
+the backup is strictly newer. Equal or unavailable modification times favor
+the edits. Without a direct server line, the proxy uses the first direct host
+from the backup or the configured login server. An unreadable file stops the
+automatic change. **Restore Backup** explicitly chooses the backup instead.
 
 ## Logs & debugging
 

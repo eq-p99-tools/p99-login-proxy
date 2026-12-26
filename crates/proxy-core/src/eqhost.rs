@@ -16,6 +16,47 @@ pub enum EqHostError {
     MissingBackup,
 }
 
+struct HostFile {
+    text: String,
+    modified: Option<std::time::SystemTime>,
+}
+
+impl HostFile {
+    fn read(path: &Path) -> Result<Option<Self>, EqHostError> {
+        use std::io::Read;
+
+        let mut file = match std::fs::File::open(path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        let mut text = String::new();
+        file.read_to_string(&mut text)?;
+        let modified = file.metadata().and_then(|m| m.modified()).ok();
+        Ok(Some(Self { text, modified }))
+    }
+
+    // Enabling writes the proxy file last. Its timestamp alone cannot
+    // establish that someone edited it. Never discard edits on a tie or
+    // when either timestamp is unavailable.
+    fn preferred<'a>(
+        current: Option<&'a Self>,
+        backup: Option<&'a Self>,
+        generated: &str,
+    ) -> Option<&'a str> {
+        match (current, backup) {
+            (Some(file), Some(saved))
+                if file.text == generated
+                    || matches!((file.modified, saved.modified), (Some(a), Some(b)) if a < b) =>
+            {
+                Some(&saved.text)
+            }
+            (Some(file), _) => Some(&file.text),
+            (None, saved) => saved.map(|file| file.text.as_str()),
+        }
+    }
+}
+
 pub struct EqHostWriter;
 
 impl EqHostWriter {
@@ -141,6 +182,63 @@ impl EqHostWriter {
             .unwrap_or(false)
     }
 
+    // Keep unrelated lines, including comments, their line endings and the
+    // UTF-8 marker. If this is the only host, put a direct host in its place.
+    fn direct_content(
+        text: &str,
+        backup: Option<&HostFile>,
+        listen_host: &str,
+        listen_port: u16,
+        login_host: &str,
+        login_port: u16,
+    ) -> String {
+        let (marker, body) = text
+            .strip_prefix('\u{feff}')
+            .map_or(("", text), |s| ("\u{feff}", s));
+        let proxy = |line: &str| Self::has_active_proxy_line(line, listen_host, listen_port);
+        let mut replacement = if Self::has_active_non_proxy_host(body, listen_host, listen_port) {
+            None
+        } else {
+            let direct = backup.and_then(|saved| {
+                Self::active_host_lines(saved.text.trim_start_matches('\u{feff}'))
+                    .into_iter()
+                    .find(|line| !proxy(line))
+            });
+            Some(direct.unwrap_or_else(|| Self::proxy_line(login_host, login_port)))
+        };
+
+        let mut result = String::from(marker);
+        for line in body.split_inclusive('\n') {
+            if !proxy(line) {
+                result.push_str(line);
+            } else if let Some(host) = replacement.take() {
+                result.push_str(&host);
+                result.push_str(&line[line.trim_end_matches(['\r', '\n']).len()..]);
+            }
+        }
+        // An empty file or comments alone still need a working login server.
+        if let Some(host) = replacement {
+            let ending = if body.contains("\r\n") { "\r\n" } else { "\n" };
+            let mut at = marker.len();
+            for line in body.split_inclusive('\n') {
+                at += line.len();
+                if line.trim().eq_ignore_ascii_case("[LoginServer]") {
+                    if !line.ends_with('\n') {
+                        result.push_str(ending);
+                        at += ending.len();
+                    }
+                    result.insert_str(at, &format!("{host}{ending}"));
+                    return result;
+                }
+            }
+            if !body.is_empty() && !body.ends_with('\n') {
+                result.push_str(ending);
+            }
+            result.push_str(&format!("[LoginServer]{ending}{host}{ending}"));
+        }
+        result
+    }
+
     pub fn enable_proxy(
         dir: &Path,
         listen_host: &str,
@@ -149,44 +247,61 @@ impl EqHostWriter {
         login_port: u16,
     ) -> Result<(), EqHostError> {
         Self::validate_eq_directory(dir)?;
-        let path = dir.join("eqhost.txt");
-        let backup = path.with_extension("txt.bak");
-        Self::prepare_eqhost_for_write(dir, &path);
-
-        if !backup.is_file() {
-            let backup_content = if path.is_file() {
-                let current = Self::read_eqhost(dir).unwrap_or_default();
-                if Self::has_active_non_proxy_host(&current, listen_host, listen_port) {
-                    if current.ends_with('\n') {
-                        current
-                    } else {
-                        format!("{current}\n")
-                    }
-                } else {
-                    Self::default_login_server_file_content(login_host, login_port)
-                }
-            } else {
-                Self::default_login_server_file_content(login_host, login_port)
-            };
-            Self::atomic_write(&backup, &backup_content)?;
-        }
-
-        let content = Self::proxy_file_content(listen_host, listen_port);
-        Self::atomic_write(&path, &content)?;
-        Ok(())
+        Self::set_proxy(dir, listen_host, listen_port, login_host, login_port, true)
     }
 
-    pub fn disable_proxy(dir: &Path, login_host: &str, login_port: u16) -> Result<(), EqHostError> {
+    pub fn disable_proxy(
+        dir: &Path,
+        listen_host: &str,
+        listen_port: u16,
+        login_host: &str,
+        login_port: u16,
+    ) -> Result<(), EqHostError> {
+        Self::set_proxy(dir, listen_host, listen_port, login_host, login_port, false)
+    }
+
+    fn set_proxy(
+        dir: &Path,
+        listen_host: &str,
+        listen_port: u16,
+        login_host: &str,
+        login_port: u16,
+        enable: bool,
+    ) -> Result<(), EqHostError> {
         let path = dir.join("eqhost.txt");
         let backup = path.with_extension("txt.bak");
-        Self::prepare_eqhost_for_write(dir, &path);
+        let current = HostFile::read(&path)?;
+        let saved = HostFile::read(&backup)?;
+        let proxy = Self::proxy_file_content(listen_host, listen_port);
+        let source = HostFile::preferred(current.as_ref(), saved.as_ref(), &proxy);
+        let direct = match source {
+            Some(text) => Self::direct_content(
+                text,
+                saved.as_ref(),
+                listen_host,
+                listen_port,
+                login_host,
+                login_port,
+            ),
+            None if enable => Self::default_login_server_file_content(login_host, login_port),
+            None => return Ok(()),
+        };
 
-        if backup.is_file() {
-            std::fs::copy(&backup, &path)?;
-            let _ = std::fs::remove_file(&backup);
-        } else if path.is_file() {
-            let content = Self::default_login_server_file_content(login_host, login_port);
-            Self::atomic_write(&path, &content)?;
+        if enable {
+            if saved.as_ref().is_none_or(|file| file.text != direct) {
+                Self::prepare_eqhost_for_write(dir, &backup);
+                Self::atomic_write(&backup, &direct)?;
+            }
+            Self::prepare_eqhost_for_write(dir, &path);
+            Self::atomic_write(&path, &proxy)?;
+        } else {
+            if current.as_ref().is_none_or(|file| file.text != direct) {
+                Self::prepare_eqhost_for_write(dir, &path);
+                Self::atomic_write(&path, &direct)?;
+            }
+            if saved.is_some() {
+                std::fs::remove_file(&backup)?;
+            }
         }
         Ok(())
     }
@@ -255,7 +370,7 @@ mod tests {
     }
 
     fn disable(dir: &TempDir) -> Result<(), EqHostError> {
-        EqHostWriter::disable_proxy(dir.path(), "login.example", 6000)
+        EqHostWriter::disable_proxy(dir.path(), "127.0.0.1", 6790, "login.example", 6000)
     }
 
     fn assert_restored(dir: &TempDir, expected: &str) {
@@ -353,10 +468,85 @@ mod tests {
     }
 
     #[test]
+    fn first_enable_keeps_comments_and_supplies_a_missing_direct_host() {
+        for (original, expected) in [
+            ("", "[LoginServer]\nHost=login.example:6000\n"),
+            ("# keep", "# keep\n[LoginServer]\nHost=login.example:6000\n"),
+            (
+                "[LoginServer]\r\n# keep\r\n[Other]\r\n",
+                "[LoginServer]\r\nHost=login.example:6000\r\n# keep\r\n[Other]\r\n",
+            ),
+        ] {
+            let dir = test_dir();
+            EqHostWriter::write_eqhost(dir.path(), original).unwrap();
+            EqHostWriter::enable_proxy(dir.path(), "127.0.0.1", 6790, "login.example", 6000)
+                .unwrap();
+            disable(&dir).unwrap();
+            assert_restored(&dir, expected);
+        }
+    }
+
+    #[test]
+    fn unavailable_modification_times_favor_edits_but_not_the_generated_file() {
+        let saved = HostFile {
+            text: OLD.into(),
+            modified: None,
+        };
+        for (body, expected) in [(PROXY, OLD), (EDIT, EDIT)] {
+            let current = HostFile {
+                text: body.into(),
+                modified: None,
+            };
+            assert_eq!(
+                HostFile::preferred(Some(&current), Some(&saved), PROXY),
+                Some(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn a_failed_replacement_keeps_the_backup_available() {
+        let dir = files(PROXY, OLD, 20);
+        std::fs::create_dir(dir.path().join("eqhost.txt.tmp")).unwrap();
+        assert!(disable(&dir).is_err());
+        assert_eq!(EqHostWriter::read_eqhost(dir.path()).unwrap(), PROXY);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("eqhost.txt.bak")).unwrap(),
+            OLD
+        );
+    }
+
+    #[test]
+    fn unreadable_text_does_not_replace_either_file() {
+        for (current, backup) in [
+            (EDIT.as_bytes(), &[0xff][..]),
+            (&[0xff][..], OLD.as_bytes()),
+        ] {
+            let dir = test_dir();
+            let path = dir.path().join("eqhost.txt");
+            let saved = dir.path().join("eqhost.txt.bak");
+            std::fs::write(&path, current).unwrap();
+            std::fs::write(&saved, backup).unwrap();
+            assert!(EqHostWriter::enable_proxy(
+                dir.path(),
+                "127.0.0.1",
+                6790,
+                "login.example",
+                6000
+            )
+            .is_err());
+            assert!(disable(&dir).is_err());
+            assert_eq!(std::fs::read(path).unwrap(), current);
+            assert_eq!(std::fs::read(saved).unwrap(), backup);
+        }
+    }
+
+    #[test]
     fn disable_without_backup_writes_default_login_server() {
         let dir = test_dir();
         EqHostWriter::write_eqhost(dir.path(), "[LoginServer]\nHost=127.0.0.1:5998\n").unwrap();
-        EqHostWriter::disable_proxy(dir.path(), "login.eqemulator.net", 5998).unwrap();
+        EqHostWriter::disable_proxy(dir.path(), "127.0.0.1", 5998, "login.eqemulator.net", 5998)
+            .unwrap();
         let text = EqHostWriter::read_eqhost(dir.path()).unwrap();
         assert_eq!(text, "[LoginServer]\nHost=login.eqemulator.net:5998\n");
         assert!(!dir.path().join("eqhost.txt.bak").exists());
