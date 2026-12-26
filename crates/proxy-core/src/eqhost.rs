@@ -17,8 +17,45 @@ pub enum EqHostError {
 }
 
 struct HostFile {
-    text: String,
+    bytes: Vec<u8>,
     modified: Option<std::time::SystemTime>,
+}
+
+const BOM: &[u8] = b"\xef\xbb\xbf";
+
+fn body(bytes: &[u8]) -> &[u8] {
+    bytes.strip_prefix(BOM).unwrap_or(bytes)
+}
+
+// A legacy editor may write accented comments in the local code page.
+// Copy comments verbatim and only interpret the settings as text.
+fn setting(line: &[u8]) -> Result<&str, std::str::Utf8Error> {
+    if matches!(line.trim_ascii_start().first(), Some(b'#' | b';')) {
+        Ok("")
+    } else {
+        std::str::from_utf8(line).map(str::trim)
+    }
+}
+
+fn hosts(bytes: &[u8]) -> impl Iterator<Item = &str> {
+    body(bytes)
+        .split(|&b| b == b'\n')
+        .filter_map(|line| setting(line).ok())
+        .filter(|line| {
+            line.get(..5)
+                .is_some_and(|k| k.eq_ignore_ascii_case("host="))
+        })
+}
+
+fn loopback(line: &str) -> bool {
+    let Some((host, port)) = line
+        .split_once('=')
+        .and_then(|(_, value)| value.rsplit_once(':'))
+    else {
+        return false;
+    };
+    (host.trim() == "127.0.0.1" || host.trim().eq_ignore_ascii_case("localhost"))
+        && port.trim().parse::<u16>().is_ok()
 }
 
 impl HostFile {
@@ -30,29 +67,45 @@ impl HostFile {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e.into()),
         };
-        let mut text = String::new();
-        file.read_to_string(&mut text)?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        for line in body(&bytes).split(|&b| b == b'\n') {
+            setting(line).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        }
         let modified = file.metadata().and_then(|m| m.modified()).ok();
-        Ok(Some(Self { text, modified }))
+        Ok(Some(Self { bytes, modified }))
     }
 
-    // Enabling writes the proxy file last. Its timestamp alone cannot
-    // establish that someone edited it. Never discard edits on a tie or
-    // when either timestamp is unavailable.
+    // A leftover listener on an old port is not a new direct login server.
+    // With a real server beside it, preserve the player's mixed host list.
+    fn stale_listener(&self, saved: &Self, proxy: impl Fn(&str) -> bool) -> bool {
+        let mut other_port = false;
+        for line in hosts(&self.bytes) {
+            if !loopback(line) {
+                return false;
+            }
+            other_port |= !proxy(line);
+        }
+        other_port && hosts(&saved.bytes).any(|line| !loopback(line) && !proxy(line))
+    }
+
+    // Ties and missing timestamps favor edits over the backup.
     fn preferred<'a>(
         current: Option<&'a Self>,
         backup: Option<&'a Self>,
         generated: &str,
-    ) -> Option<&'a str> {
+        proxy: impl Fn(&str) -> bool,
+    ) -> Option<&'a [u8]> {
         match (current, backup) {
             (Some(file), Some(saved))
-                if file.text == generated
+                if file.bytes == generated.as_bytes()
+                    || file.stale_listener(saved, proxy)
                     || matches!((file.modified, saved.modified), (Some(a), Some(b)) if a < b) =>
             {
-                Some(&saved.text)
+                Some(&saved.bytes)
             }
-            (Some(file), _) => Some(&file.text),
-            (None, saved) => saved.map(|file| file.text.as_str()),
+            (Some(file), _) => Some(&file.bytes),
+            (None, saved) => saved.map(|file| file.bytes.as_slice()),
         }
     }
 }
@@ -150,91 +203,78 @@ impl EqHostWriter {
         })
     }
 
-    /// True when any uncommented ``Host=`` line is not the proxy address.
-    fn has_active_non_proxy_host(text: &str, listen_host: &str, listen_port: u16) -> bool {
-        text.lines().map(str::trim).any(|line| {
-            if line.is_empty() || line.starts_with('#') {
-                return false;
-            }
-            let lower = line.to_lowercase();
-            lower.starts_with("host=")
-                && !Self::has_active_proxy_line(line, listen_host, listen_port)
+    /// True when eqhost.txt has exactly one active Host line pointing at the proxy.
+    pub fn is_proxy_enabled_in_directory(dir: &Path, listen_host: &str, listen_port: u16) -> bool {
+        Self::read_eqhost(dir).is_ok_and(|text| {
+            let mut active = hosts(text.as_bytes());
+            active
+                .next()
+                .is_some_and(|line| Self::has_active_proxy_line(line, listen_host, listen_port))
+                && active.next().is_none()
         })
     }
 
-    fn active_host_lines(text: &str) -> Vec<String> {
-        text.lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty() && !line.starts_with('#'))
-            .filter(|line| line.to_lowercase().starts_with("host="))
-            .map(str::to_string)
-            .collect()
-    }
-
-    /// True when eqhost.txt has exactly one active ``Host=`` line and it points at the proxy.
-    pub fn is_proxy_enabled_in_directory(dir: &Path, listen_host: &str, listen_port: u16) -> bool {
-        Self::read_eqhost(dir)
-            .map(|text| {
-                let active = Self::active_host_lines(&text);
-                active.len() == 1
-                    && Self::has_active_proxy_line(&active[0], listen_host, listen_port)
-            })
-            .unwrap_or(false)
-    }
-
-    // Keep unrelated lines, including comments, their line endings and the
-    // UTF-8 marker. If this is the only host, put a direct host in its place.
+    // Copy unaffected lines byte for byte, including their original endings.
     fn direct_content(
-        text: &str,
+        bytes: &[u8],
         backup: Option<&HostFile>,
-        listen_host: &str,
-        listen_port: u16,
+        proxy: impl Fn(&str) -> bool,
         login_host: &str,
         login_port: u16,
-    ) -> String {
-        let (marker, body) = text
-            .strip_prefix('\u{feff}')
-            .map_or(("", text), |s| ("\u{feff}", s));
-        let proxy = |line: &str| Self::has_active_proxy_line(line, listen_host, listen_port);
-        let mut replacement = if Self::has_active_non_proxy_host(body, listen_host, listen_port) {
+    ) -> Vec<u8> {
+        let mut replacement = if hosts(bytes).any(|line| !proxy(line)) {
             None
         } else {
             let direct = backup.and_then(|saved| {
-                Self::active_host_lines(saved.text.trim_start_matches('\u{feff}'))
-                    .into_iter()
-                    .find(|line| !proxy(line))
+                hosts(&saved.bytes)
+                    .filter(|line| !proxy(line))
+                    .min_by_key(|line| loopback(line))
             });
-            Some(direct.unwrap_or_else(|| Self::proxy_line(login_host, login_port)))
+            Some(direct.map_or_else(|| Self::proxy_line(login_host, login_port), str::to_owned))
         };
 
-        let mut result = String::from(marker);
-        for line in body.split_inclusive('\n') {
-            if !proxy(line) {
-                result.push_str(line);
-            } else if let Some(host) = replacement.take() {
-                result.push_str(&host);
-                result.push_str(&line[line.trim_end_matches(['\r', '\n']).len()..]);
+        let body = body(bytes);
+        let marker_len = bytes.len() - body.len();
+        let mut result = bytes[..marker_len].to_vec();
+        let mut section = None;
+        for line in body.split_inclusive(|&b| b == b'\n') {
+            let text = setting(line).unwrap_or_default();
+            if proxy(text) {
+                if let Some(host) = replacement.take() {
+                    result.extend_from_slice(host.as_bytes());
+                    if line.ends_with(b"\r\n") {
+                        result.extend_from_slice(b"\r\n");
+                    } else if line.ends_with(b"\n") {
+                        result.push(b'\n');
+                    }
+                }
+            } else {
+                result.extend_from_slice(line);
+                if text.eq_ignore_ascii_case("[LoginServer]") && section.is_none() {
+                    section = Some(result.len());
+                }
             }
         }
         // An empty file or comments alone still need a working login server.
         if let Some(host) = replacement {
-            let ending = if body.contains("\r\n") { "\r\n" } else { "\n" };
-            let mut at = marker.len();
-            for line in body.split_inclusive('\n') {
-                at += line.len();
-                if line.trim().eq_ignore_ascii_case("[LoginServer]") {
-                    if !line.ends_with('\n') {
-                        result.push_str(ending);
-                        at += ending.len();
-                    }
-                    result.insert_str(at, &format!("{host}{ending}"));
-                    return result;
-                }
-            }
-            if !body.is_empty() && !body.ends_with('\n') {
-                result.push_str(ending);
-            }
-            result.push_str(&format!("[LoginServer]{ending}{host}{ending}"));
+            let ending = if body.windows(2).any(|pair| pair == b"\r\n") {
+                "\r\n"
+            } else {
+                "\n"
+            };
+            let at = section.unwrap_or(result.len());
+            let pad = if at > marker_len && result[at - 1] != b'\n' {
+                ending
+            } else {
+                ""
+            };
+            let header = if section.is_none() {
+                format!("[LoginServer]{ending}")
+            } else {
+                String::new()
+            };
+            let insert = format!("{pad}{header}{host}{ending}");
+            result.splice(at..at, insert.bytes());
         }
         result
     }
@@ -273,29 +313,27 @@ impl EqHostWriter {
         let current = HostFile::read(&path)?;
         let saved = HostFile::read(&backup)?;
         let proxy = Self::proxy_file_content(listen_host, listen_port);
-        let source = HostFile::preferred(current.as_ref(), saved.as_ref(), &proxy);
+        let listener = |line: &str| Self::has_active_proxy_line(line, listen_host, listen_port);
+        let source = HostFile::preferred(current.as_ref(), saved.as_ref(), &proxy, listener);
         let direct = match source {
-            Some(text) => Self::direct_content(
-                text,
-                saved.as_ref(),
-                listen_host,
-                listen_port,
-                login_host,
-                login_port,
-            ),
-            None if enable => Self::default_login_server_file_content(login_host, login_port),
+            Some(text) => {
+                Self::direct_content(text, saved.as_ref(), listener, login_host, login_port)
+            }
+            None if enable => {
+                Self::default_login_server_file_content(login_host, login_port).into_bytes()
+            }
             None => return Ok(()),
         };
 
         if enable {
-            if saved.as_ref().is_none_or(|file| file.text != direct) {
+            if saved.as_ref().is_none_or(|file| file.bytes != direct) {
                 Self::prepare_eqhost_for_write(dir, &backup);
                 Self::atomic_write(&backup, &direct)?;
             }
             Self::prepare_eqhost_for_write(dir, &path);
             Self::atomic_write(&path, &proxy)?;
         } else {
-            if current.as_ref().is_none_or(|file| file.text != direct) {
+            if current.as_ref().is_none_or(|file| file.bytes != direct) {
                 Self::prepare_eqhost_for_write(dir, &path);
                 Self::atomic_write(&path, &direct)?;
             }
@@ -327,9 +365,9 @@ impl EqHostWriter {
         }
     }
 
-    fn atomic_write(path: &Path, content: &str) -> Result<(), EqHostError> {
+    fn atomic_write(path: &Path, content: impl AsRef<[u8]>) -> Result<(), EqHostError> {
         let tmp = path.with_extension("txt.tmp");
-        std::fs::write(&tmp, content.as_bytes())?;
+        std::fs::write(&tmp, content)?;
         std::fs::rename(tmp, path)?;
         Ok(())
     }
@@ -458,13 +496,24 @@ mod tests {
     #[test]
     fn keep_newer_lines_and_remove_only_the_active_proxy_endpoint() {
         let edited = "\u{feff}[LoginServer]\r\n# Host=127.0.0.1:6790\r\n \
-            hOsT=LOCALHOST:6790 \r\nHost=127.0.0.1:6791\r\nHost=127.0.0.1:6790\r\nOther=kept";
+            hOsT=LOCALHOST:6790 \r\nHost=127.0.0.1:6791\r\nHost=127.0.0.1:6790\r\nHost=other.example:6800\r\nOther=kept";
         let dir = files(edited, OLD, 20);
         disable(&dir).unwrap();
         assert_restored(
             &dir,
-            "\u{feff}[LoginServer]\r\n# Host=127.0.0.1:6790\r\nHost=127.0.0.1:6791\r\nOther=kept",
+            "\u{feff}[LoginServer]\r\n# Host=127.0.0.1:6790\r\nHost=127.0.0.1:6791\r\nHost=other.example:6800\r\nOther=kept",
         );
+    }
+
+    #[test]
+    fn an_edited_listener_does_not_take_another_loopback_over_a_direct_server() {
+        let dir = files(
+            "# keep\nHost=localhost:6790\n",
+            "Host=localhost:5998\nHost=real.example:6001\n",
+            20,
+        );
+        disable(&dir).unwrap();
+        assert_restored(&dir, "# keep\nHost=real.example:6001\n");
     }
 
     #[test]
@@ -545,17 +594,19 @@ mod tests {
     #[test]
     fn unavailable_modification_times_favor_edits_but_not_the_generated_file() {
         let saved = HostFile {
-            text: OLD.into(),
+            bytes: OLD.into(),
             modified: None,
         };
         for (body, expected) in [(PROXY, OLD), (EDIT, EDIT)] {
             let current = HostFile {
-                text: body.into(),
+                bytes: body.into(),
                 modified: None,
             };
             assert_eq!(
-                HostFile::preferred(Some(&current), Some(&saved), PROXY),
-                Some(expected)
+                HostFile::preferred(Some(&current), Some(&saved), PROXY, |line| {
+                    EqHostWriter::has_active_proxy_line(line, "127.0.0.1", 6790)
+                }),
+                Some(expected.as_bytes())
             );
         }
     }

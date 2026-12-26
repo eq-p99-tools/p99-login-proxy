@@ -80,8 +80,12 @@ check that only the proxy's active line disappears when you stop it.
 
 On startup and shutdown, an edited file wins over `eqhost.txt.bak` unless
 the backup is strictly newer. Equal or unavailable modification times favor
-the edits. Without a direct server line, the proxy uses the first direct host
-from the backup or the configured login server. An unreadable file stops the
+the edits. Try a newer file that only points to `127.0.0.1` or `localhost` on
+an old proxy port. Start and stop the proxy with a different port and check
+that the backup's real server returns. If you list a real server beside an
+old loopback address, both stay. Accented comments in older files keep their
+original bytes. Without a direct server line, the proxy uses the first direct
+host from the backup or the configured login server. An unreadable file stops the
 automatic change. **Restore Backup** explicitly chooses the backup instead.
 
 ## Logs & debugging
