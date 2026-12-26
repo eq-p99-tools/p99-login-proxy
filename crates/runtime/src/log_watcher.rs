@@ -99,8 +99,9 @@ struct LineContext<'a> {
 struct Progress {
     /// `None` for a new log.
     offset: Option<u64>,
-    /// The time of the last line before `offset`. For a new log, when the
-    /// watcher started.
+    /// Until the first fresh timestamp in a file discovered after startup.
+    ignore_through: Option<NaiveDateTime>,
+    /// The time of the last line before the current offset.
     newest: Option<NaiveDateTime>,
     /// Ignore older times while reading a replaced file, including when
     /// a tool restores the old lines across several writes.
@@ -119,7 +120,7 @@ struct Occurrences {
 impl Progress {
     fn new_log(started: NaiveDateTime) -> Self {
         Self {
-            newest: Some(started),
+            ignore_through: Some(started),
             ..Self::default()
         }
     }
@@ -134,6 +135,10 @@ impl Progress {
     // EQ gives many lines the same timestamp. Only a copy already read
     // before this rewind can cancel a match, once per occurrence.
     fn accept(&mut self, time: NaiveDateTime, line: &[u8]) -> bool {
+        if self.ignore_through.is_some_and(|start| time <= start) {
+            return false;
+        }
+        self.ignore_through = None;
         if self.rereading && Some(time) < self.newest {
             return false;
         }

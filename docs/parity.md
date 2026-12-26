@@ -70,7 +70,10 @@ When a log shrinks or the watcher sees it disappear, the proxy reads up to the
 last MiB of its replacement. It skips older timestamps and compares lines
 from the last second by their original bytes, apart from line endings. Each
 copy already read skips one matching copy. Other lines in that second still
-reach the usual local and SSO handlers.
+reach the usual local and SSO handlers. An identical replacement with the
+same timestamp and count cannot be distinguished from an old copy. For a
+log first discovered after startup, the proxy still skips all timestamps
+through the second in which the watcher started.
 
 The watcher remembers up to one MiB of distinct lines for that second per
 file. Beyond that limit an unremembered line can be reported again. A file
