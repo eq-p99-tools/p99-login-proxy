@@ -23,6 +23,30 @@ Incomplete or additional input, a terminal, and redirected files are ignored.
 This control does not transfer to a previously running instance or an
 updated proxy that relaunches itself.
 
+## Log in from a roster
+
+Start the proxy and point it at your EverQuest folder. You need an MA Client
+build with proxy login support installed or selected through EQ Launcher.
+MA Client is a third-party client. Using it puts your account at risk.
+
+Double-click a local or SSO row, or focus it and press **Enter**.
+An account opens character selection. A character requests that exact
+character. The proxy uses the guild or character’s server when known
+and asks you to choose Blue or Green otherwise.
+
+MA can reuse a client at the login screen for the same installation.
+Wait for the first login to finish before requesting another server.
+MA checks its own sessions on this computer. It cannot see other
+computers or enforce the server’s rules across your network.
+
+For this request only, the proxy supplies its loopback address and
+current port. MA skips the EQ host file. The proxy still manages the
+host file on startup and shutdown for regular EQ logins. The proxy sends a one-use
+placeholder to MA and handles the account credentials itself.
+A sent request means MA accepted it. Check the game for the result.
+If MA cannot confirm support, the proxy stops without launching a
+regular login.
+
 ## Development
 
 Before you send a change, read [AGENTS.md](AGENTS.md), also if a coding agent writes

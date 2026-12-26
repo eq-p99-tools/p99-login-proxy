@@ -46,6 +46,15 @@ export interface UpdateCheckResult {
   message: string;
 }
 
+/** Identify a roster row. The proxy resolves and authorizes it at launch time. */
+export type MaLoginTarget =
+  | { kind: "ssoAccount"; backend: string; account: string }
+  | { kind: "ssoCharacter"; backend: string; account: string; character: string }
+  | { kind: "localAccount"; account: string }
+  | { kind: "localCharacter"; account: string; character: string; server: string };
+
+export type MaWorld = "blue" | "green";
+
 export interface DesktopClient {
   getRuntimeState(): Promise<RuntimeState>;
   setProxyModeSelection(mode: ProxyMode): Promise<RuntimeState>;
@@ -76,6 +85,7 @@ export interface DesktopClient {
   saveEqhostContents(contents: string): Promise<EqSettingsView>;
   openEqFolder(): Promise<void>;
   launchEverquest(): Promise<void>;
+  launchMaLogin(target: MaLoginTarget, world?: MaWorld): Promise<void>;
   getChangelog(): Promise<string>;
   fetchGithubChangelog(): Promise<string>;
   getRecentLogs(limit?: number, minLevel?: string): Promise<LogSnapshot>;

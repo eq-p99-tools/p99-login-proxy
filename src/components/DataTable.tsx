@@ -27,6 +27,7 @@ interface DataTableProps<T> {
   rowKey: (row: T) => string;
   selectedKey?: string | null;
   onSelect?: (key: string) => void;
+  onActivate?: (row: T) => void;
   sortKey?: string | null;
   sortAsc?: boolean;
   onSort?: (key: string) => void;
@@ -43,6 +44,7 @@ export function DataTable<T>({
   rowKey,
   selectedKey,
   onSelect,
+  onActivate,
   sortKey,
   sortAsc = true,
   onSort,
@@ -118,11 +120,20 @@ export function DataTable<T>({
             key={key}
             className={[selected ? "selected" : undefined, extraClass].filter(Boolean).join(" ") || undefined}
             onClick={onSelect ? () => onSelect(key) : undefined}
-            tabIndex={onSelect ? 0 : undefined}
+            onDoubleClick={onActivate ? () => onActivate(row) : undefined}
+            tabIndex={onSelect || onActivate ? 0 : undefined}
+            aria-keyshortcuts={onActivate ? "Enter" : undefined}
             onKeyDown={
-              onSelect
+              onSelect || onActivate
                 ? (e) => {
-                    if (e.key === "Enter" || e.key === " ") {
+                    if (e.target !== e.currentTarget) return;
+                    if (e.key === "Enter" && onActivate) {
+                      e.preventDefault();
+                      if (!e.repeat) {
+                        onSelect?.(key);
+                        onActivate(row);
+                      }
+                    } else if (onSelect && (e.key === "Enter" || e.key === " ")) {
                       e.preventDefault();
                       onSelect(key);
                     }

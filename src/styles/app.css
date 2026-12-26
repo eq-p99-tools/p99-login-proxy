@@ -1138,6 +1138,15 @@ select option {
   outline: 1px solid var(--accent-border);
 }
 
+.data-table tbody tr[aria-keyshortcuts] {
+  cursor: pointer;
+}
+
+.data-table tbody tr[aria-keyshortcuts]:focus-visible {
+  outline: 2px solid var(--accent-border);
+  outline-offset: -2px;
+}
+
 .data-table .cell-center {
   text-align: center;
   text-overflow: clip;
@@ -1184,6 +1193,11 @@ select option {
 .sso-footer .sso-count strong {
   color: inherit;
   font-weight: 400;
+}
+
+.ma-login-message {
+  max-width: 54ch;
+  overflow-wrap: anywhere;
 }
 
 .logs-panel,
