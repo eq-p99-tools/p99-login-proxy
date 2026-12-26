@@ -57,6 +57,24 @@ async fn eqhost_leads_to_the_proxy_only_in_its_folder_and_while_it_runs() {
     assert!(!message.contains("private-value"));
     assert_eq!(std::fs::read(&path).unwrap(), invalid);
 
+    // A refresh keeps the same warning, but a new failure gets a new identity.
+    let warning_id = |state: &AppSupervisor| {
+        serde_json::to_value(state.runtime_state().bootstrap).unwrap()["eqhost_warning_id"]
+            .as_u64()
+            .expect("a failed switch needs a warning id")
+    };
+    let first = warning_id(&supervisor);
+    supervisor.touch_snapshot();
+    assert_eq!(warning_id(&supervisor), first);
+    let other = folders[1].join("eqhost.txt");
+    std::fs::write(&other, invalid).unwrap();
+    supervisor.set_eq_directory(Some(folders[1].clone()));
+    assert_eq!(warning(&supervisor), Some(message));
+    assert_ne!(warning_id(&supervisor), first);
+    assert_eq!(std::fs::read(&other).unwrap(), invalid);
+    assert!(supervisor.udp_listener_running());
+    std::fs::write(&other, direct).unwrap();
+
     // Refuse a real write, even on a system that can ignore read-only bits.
     std::fs::write(&path, direct).unwrap();
     let blocked = path.with_extension("txt.tmp");
