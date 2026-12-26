@@ -400,6 +400,62 @@ mod tests {
     }
 
     #[test]
+    fn enable_does_not_save_an_older_listener_over_the_players_server() {
+        for host in ["127.0.0.1", "localhost"] {
+            let dir = files(&EqHostWriter::proxy_file_content(host, 5998), OLD, 20);
+            EqHostWriter::enable_proxy(dir.path(), "127.0.0.1", 6998, "login.example", 6000)
+                .unwrap();
+            assert_eq!(
+                EqHostWriter::read_eqhost(dir.path()).unwrap(),
+                EqHostWriter::proxy_file_content("127.0.0.1", 6998)
+            );
+            assert_eq!(
+                std::fs::read(dir.path().join("eqhost.txt.bak")).unwrap(),
+                OLD.as_bytes()
+            );
+            EqHostWriter::disable_proxy(dir.path(), "127.0.0.1", 6998, "login.example", 6000)
+                .unwrap();
+            assert_restored(&dir, OLD);
+        }
+    }
+
+    #[test]
+    fn disable_restores_the_backup_over_loopback_hosts_on_other_ports() {
+        for body in [
+            "[LoginServer]\nHost=localhost:5998\n",
+            "Host=127.0.0.1:5998\n",
+            "\u{feff}# Host=other.example:5998\r\nHost=127.0.0.1:6790\r\nhOsT=LOCALHOST:6791\r\n",
+        ] {
+            let dir = files(body, OLD, 20);
+            disable(&dir).unwrap();
+            assert_restored(&dir, OLD);
+        }
+    }
+
+    #[test]
+    fn preserve_legacy_comment_bytes_while_removing_the_listener() {
+        let original = b"[LoginServer]\r\n; caf\xe9\r\nHost=old.example:6001\r\n";
+        let dir = test_dir();
+        let path = dir.path().join("eqhost.txt");
+        std::fs::write(&path, original).unwrap();
+        EqHostWriter::enable_proxy(dir.path(), "127.0.0.1", 6790, "login.example", 6000).unwrap();
+        assert_eq!(
+            std::fs::read(dir.path().join("eqhost.txt.bak")).unwrap(),
+            original
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), PROXY.as_bytes());
+        disable(&dir).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        let edited = b"# caf\xe9\nHost=localhost:6790\nHost=edit.example:6001";
+        std::fs::write(&path, edited).unwrap();
+        disable(&dir).unwrap();
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            b"# caf\xe9\nHost=edit.example:6001"
+        );
+    }
+
+    #[test]
     fn keep_newer_lines_and_remove_only_the_active_proxy_endpoint() {
         let edited = "\u{feff}[LoginServer]\r\n# Host=127.0.0.1:6790\r\n \
             hOsT=LOCALHOST:6790 \r\nHost=127.0.0.1:6791\r\nHost=127.0.0.1:6790\r\nOther=kept";
