@@ -270,7 +270,7 @@ impl AppSupervisor {
 
     pub fn set_eq_directory(&mut self, path: Option<PathBuf>) {
         if path != self.eq_directory {
-            self.restore_eqhost_if_using_proxy();
+            self.restore_eqhost_if_using_proxy(self.udp.is_some());
         }
         self.eq_directory = path;
         self.rustle_checked = false;
@@ -1051,27 +1051,30 @@ impl AppSupervisor {
         self.start_proxy().await
     }
 
-    /// Parity with Python `eq_config.disable_proxy()` when eqhost points at the proxy.
-    fn restore_eqhost_if_using_proxy(&self) {
+    fn restore_eqhost_if_using_proxy(&self, was_running: bool) {
         let Some(ref eq_dir) = self.eq_directory else {
             return;
         };
         let proxy_host = eqhost_connect_host(&self.proxy_config.listen_host);
-        if !EqHostWriter::is_proxy_enabled_in_directory(
-            eq_dir,
-            proxy_host,
-            self.proxy_config.listen_port,
-        ) {
+        let port = self.proxy_config.listen_port;
+        // A stopped supervisor may still find a proxy entry left after a
+        // crash. Leave unrelated files alone when we do not own a run.
+        if !was_running
+            && !EqHostWriter::read_eqhost(eq_dir)
+                .is_ok_and(|text| EqHostWriter::has_active_proxy_line(&text, proxy_host, port))
+        {
             return;
         }
         if let Err(e) = EqHostWriter::disable_proxy(
             eq_dir,
+            proxy_host,
+            port,
             &self.proxy_config.upstream_host,
             self.proxy_config.upstream_port,
         ) {
             warn!(dir = %eq_dir.display(), error = %e, "failed to restore eqhost.txt");
         } else {
-            info!(dir = %eq_dir.display(), "eqhost.txt restored from backup");
+            info!(dir = %eq_dir.display(), "eqhost.txt checked on proxy stop");
             self.touch_snapshot();
         }
     }
@@ -1090,7 +1093,7 @@ impl AppSupervisor {
             self.stats.clear_uptime();
         }
 
-        self.restore_eqhost_if_using_proxy();
+        self.restore_eqhost_if_using_proxy(was_running);
         self.publish_runtime_state(Some(ProxyLifecycle::Stopped), None);
 
         if was_running {

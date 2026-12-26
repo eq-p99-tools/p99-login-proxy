@@ -39,6 +39,7 @@ The native app matches the Python PySide6 reference for user-visible behavior:
 | `auto_add_local_characters` default | `True` (INI only, no UI) | `False`; toggle on Debug/Extras tab |
 | Dark mode default in fresh INI | Follows Python 1.x | Native may ship with theme presets; legacy `dark_mode` kept in sync |
 | `listen_port` default | `5998` | `6998`; eqhost.txt is rewritten to match on enable, so a fresh install stays self-consistent |
+| Automatic restore of `eqhost.txt` | Restores the backup | Keeps edits when the current file is newer than the backup, when times tie or when either time is unavailable. The proxy's own unedited file gives way to the backup. A file pointing only to a previous local listener also gives way to a saved direct server, even after a port change. |
 | Restore Backup | Restores eqhost.txt from `.bak` only | Also sets proxy mode to **Disabled** so a running proxy cannot point EQ at the proxy while eqhost is direct-connect |
 | `github_auth.json` location | Process working directory | Config directory next to `proxyconfig.ini` |
 | Alias that is another local account's name | Accepted; a login with that name could use the wrong account | Refused with a message; in a file that already has one, skipped with a warning |

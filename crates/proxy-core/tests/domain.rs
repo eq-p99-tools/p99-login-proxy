@@ -103,7 +103,8 @@ fn eqhost_roundtrip() {
         "127.0.0.1",
         5998
     ));
-    EqHostWriter::disable_proxy(dir.path(), "login.eqemulator.net", 5998).unwrap();
+    EqHostWriter::disable_proxy(dir.path(), "127.0.0.1", 5998, "login.eqemulator.net", 5998)
+        .unwrap();
 }
 
 #[test]

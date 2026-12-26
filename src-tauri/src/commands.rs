@@ -585,26 +585,13 @@ pub async fn reset_eqhost_backup(state: State<'_, AppState>) -> Result<EqSetting
 
 #[tauri::command]
 pub async fn restore_eqhost_backup(state: State<'_, AppState>) -> Result<EqSettingsView, String> {
-    use proxy_core::model::ProxyLifecycle;
-
     let mut sup = state.supervisor.lock().await;
     let eq_dir = sup
         .eq_directory()
-        .cloned()
         .ok_or("EverQuest directory not configured")?;
-    let backup_path = eq_dir.join("eqhost.txt.bak");
-    if !backup_path.is_file() {
-        return Err("No backup file found. The proxy has not been enabled yet.".into());
-    }
-    let lifecycle = sup.snapshot().bootstrap.proxy_lifecycle;
-
-    if lifecycle == ProxyLifecycle::Running || lifecycle == ProxyLifecycle::Starting {
-        // stop_proxy (via Disabled) restores eqhost.txt from the backup file.
-        sup.set_proxy_mode_selection(ProxyMode::Disabled).await?;
-    } else {
-        EqHostWriter::restore_from_backup(&eq_dir).map_err(|e| e.to_string())?;
-        sup.set_proxy_mode_selection(ProxyMode::Disabled).await?;
-    }
+    // Restore Backup explicitly chooses the saved file, even over newer edits.
+    EqHostWriter::restore_from_backup(eq_dir).map_err(|e| e.to_string())?;
+    sup.set_proxy_mode_selection(ProxyMode::Disabled).await?;
     sup.touch_snapshot();
     drop(sup);
     get_eq_settings(state).await

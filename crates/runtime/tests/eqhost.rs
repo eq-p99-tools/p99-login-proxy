@@ -52,6 +52,30 @@ async fn eqhost_leads_to_the_proxy_only_in_its_folder_and_while_it_runs() {
     assert!(supervisor.update_listen_port(port).await.is_err());
     assert_eq!(through_proxy(), [false, false]);
 
+    // Mixed files are not the standard enabled state, but a stop must
+    // still remove this listener without losing the user's new server.
+    drop(taken);
+    supervisor.start_proxy().await.unwrap();
+    // The failed rebind reloaded the directory from the saved config.
+    supervisor.set_eq_directory(Some(folders[1].clone()));
+    let path = folders[1].join("eqhost.txt");
+    assert_eq!(supervisor.eq_directory(), Some(&folders[1]));
+    assert_eq!(supervisor.proxy_config().listen_port, port);
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        format!("[LoginServer]\nHost=127.0.0.1:{port}\n")
+    );
+    assert!(folders[1].join("eqhost.txt.bak").is_file());
+    let edited =
+        format!("[LoginServer]\r\nHost=localhost:{port}\r\n# new\r\nHost=direct.example:6001");
+    std::fs::write(&path, edited).unwrap();
+    supervisor.stop_proxy().await;
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "[LoginServer]\r\n# new\r\nHost=direct.example:6001"
+    );
+    assert!(!folders[1].join("eqhost.txt.bak").exists());
+
     // Windows can't delete the working directory.
     std::env::set_current_dir(std::env::temp_dir()).unwrap();
 }

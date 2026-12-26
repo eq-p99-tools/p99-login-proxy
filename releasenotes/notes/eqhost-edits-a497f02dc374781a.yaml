@@ -1,0 +1,2 @@
+fixes:
+  - "When you stop the proxy, it now removes its login address without overwriting newer edits to `eqhost.txt` with an older backup."
