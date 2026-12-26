@@ -64,6 +64,19 @@ The native app matches the Python PySide6 reference for user-visible behavior:
 - Log line patterns: zone enter, bind confirm, `/charinfo` bind, `/who` zone/self, level up, Velium Vapors vial glow, FTE, raid mob death
 - Secondary EQ install root watched for inventory and log files
 
+### Reading EQ logs after a trim
+
+When a log shrinks or the watcher sees it disappear, the proxy reads up to the
+last MiB of its replacement. It skips older timestamps and compares lines
+from the last second by their original bytes, apart from line endings. Each
+copy already read skips one matching copy. Other lines in that second still
+reach the usual local and SSO handlers.
+
+The watcher remembers up to one MiB of distinct lines for that second per
+file. Beyond that limit an unremembered line can be reported again. A file
+replaced between checks without a visible removal or decrease in size can
+look like an ordinary append.
+
 ## Removal conditions
 
 - Loopback-only default may be relaxed when advanced UI + warning ship and operators document LAN use cases.

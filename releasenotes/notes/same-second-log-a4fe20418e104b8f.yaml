@@ -1,0 +1,2 @@
+fixes:
+  - "After a tool trims or archives the EQ log, local and SSO updates now include new messages from the same second as the last message read."
