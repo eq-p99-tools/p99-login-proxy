@@ -832,6 +832,47 @@ mod tests {
         }
     }
 
+    const SAME_SECOND: &str = "[Sat Nov 21 09:58:12 2026] You have entered Nektulos Forest.\r\n";
+
+    #[tokio::test]
+    async fn a_trim_skips_only_matching_occurrences_of_the_last_second() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut log = Reader::new(dir.path());
+        let previous = format!("{KAEL}{KAEL}{KAEL}{COMMONS}");
+        assert_eq!(
+            log.read(&previous).await,
+            ["kael", "kael", "kael", "ecommons"]
+        );
+        assert_eq!(
+            log.read(&format!("{previous}{COMMONS}")).await,
+            ["ecommons"]
+        );
+        // Two copies were consumed across ordinary reads. A different
+        // message can precede the second copy in a piecemeal rewrite.
+        let (first, _) = COMMONS.split_at(30);
+        let partial = format!("{COMMONS}{SAME_SECOND}{first}");
+        assert_eq!(log.read(&partial).await, ["nektulos"]);
+        let complete = format!("{COMMONS}{SAME_SECOND}{COMMONS}{COMMONS}");
+        assert_eq!(log.read(&complete).await, ["ecommons"]);
+        assert!(log.read(&complete).await.is_empty());
+        // A second trim starts a fresh comparison against all three
+        // copies and the new message. Only the fourth copy is new.
+        assert!(log.read("").await.is_empty());
+        let again = format!("{complete}{COMMONS}{NEKTULOS}");
+        assert_eq!(log.read(&again).await, ["ecommons", "nektulos"]);
+    }
+
+    #[tokio::test]
+    async fn matching_occurrences_at_startup_are_already_consumed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut log = Reader::new(dir.path());
+        let old = format!("{}{}", KAEL.repeat(6), COMMONS.repeat(20));
+        std::fs::write(&log.path, &old).unwrap();
+        log.progress = seek_to_tail(&log.path, false).unwrap();
+        let trimmed = format!("{}{SAME_SECOND}", COMMONS.repeat(21));
+        assert_eq!(log.read(&trimmed).await, ["ecommons", "nektulos"]);
+    }
+
     #[tokio::test]
     async fn only_the_end_of_a_long_trimmed_log_is_read_again() {
         let dir = tempfile::tempdir().unwrap();
@@ -911,6 +952,17 @@ mod tests {
         watched.changed.send(path).await.unwrap();
         watched.done().await;
         assert_eq!(watched.add(HERO, NEKTULOS).await, ["nektulos"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_seen_archive_restarts_at_zero_even_if_the_replacement_is_longer() {
+        let mut watched = Watched::new(&[(HERO, COMMONS)]).await;
+        let path = watched.logs.path().join(HERO);
+        std::fs::rename(&path, path.with_extension("old")).unwrap();
+        watched.changed.send(path).await.unwrap();
+        watched.done().await;
+        let fresh = format!("{SAME_SECOND}{NEKTULOS}");
+        assert_eq!(watched.add(HERO, &fresh).await, ["nektulos", "nektulos"]);
     }
 
     #[tokio::test(start_paused = true)]
