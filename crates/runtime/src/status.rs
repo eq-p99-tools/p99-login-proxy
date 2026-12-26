@@ -5,14 +5,7 @@ use tokio::sync::watch;
 use crate::events::ProxyStatus;
 use crate::proxy_stats::ProxyStatsView;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RuntimeStateView {
-    pub bootstrap: BootstrapState,
-    pub proxy: ProxyStatus,
-    pub stats: ProxyStatsView,
-}
-
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RuntimeSnapshot {
     pub bootstrap: BootstrapState,
     pub proxy: ProxyStatus,

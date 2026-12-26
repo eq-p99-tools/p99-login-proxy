@@ -1,0 +1,2 @@
+fixes:
+  - "With `sso_verify_tls = False`, the app can connect to an SSO server whose certificate uses an RSA key."

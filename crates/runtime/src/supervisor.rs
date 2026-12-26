@@ -103,17 +103,19 @@ impl AppSupervisor {
 
         let config_path = config_file_path();
 
-        let mut file = match load_config() {
-            Ok(f) => f,
+        let file = match load_config() {
+            Ok(mut file) => {
+                if let Some(ref path) = config_path {
+                    let _ = discover_and_persist_eq_directory(&mut file, path);
+                }
+                file
+            }
             Err(e) => {
+                // Not saved, so that the user's own settings stay in the file.
                 warn!("failed to load config ({e}); secrets/bootstrap may be incomplete");
                 ConfigFileV1::default()
             }
         };
-
-        if let Some(ref path) = config_path {
-            let _ = discover_and_persist_eq_directory(&mut file, path);
-        }
 
         let persistent = PersistentSecretStore::new(config_path.clone());
         persistent.bootstrap_from_config(&file.api_tokens);
@@ -267,8 +269,14 @@ impl AppSupervisor {
     }
 
     pub fn set_eq_directory(&mut self, path: Option<PathBuf>) {
+        if path != self.eq_directory {
+            self.restore_eqhost_if_using_proxy();
+        }
         self.eq_directory = path;
         self.rustle_checked = false;
+        if self.udp.is_some() {
+            self.ensure_eqhost_proxy_enabled();
+        }
     }
 
     pub fn reload_local_data(&mut self) -> Result<(), String> {
@@ -932,14 +940,14 @@ impl AppSupervisor {
         let file = self.persist_config(|file| {
             file.listen_port = listen_port;
         })?;
-        self.apply_runtime_config(&file)?;
-
-        let should_run = file.proxy_enabled;
+        ValidatedConfig::from_file(&file).map_err(|e| e.to_string())?;
+        // Stopping restores eqhost.txt, but only while the old port is still set.
         if self.udp.is_some() {
             self.stop_proxy().await;
         }
+        self.apply_runtime_config(&file)?;
 
-        if should_run {
+        if file.proxy_enabled {
             if self.eq_directory.is_none() {
                 return Err(
                     "EverQuest directory not configured. Set it on the Advanced tab.".into(),

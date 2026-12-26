@@ -106,6 +106,7 @@ Proxy config `sso_api` (trailing `/` stripped):
 | WS connect timeout | 5s (proxy) | Counts as a failed attempt; backoff applies |
 | `login_auth` wait | `sso_timeout` default **10s** | Proxy treats it as a failure and forwards the original login |
 | App ping interval | **30s** **[reference]**, random initial jitter | Proxy replies `pong` |
+| Silent connection | 45s, then a WebSocket ping frame and 15s for any answer (proxy) | Counts as a drop; backoff applies |
 | Reconnect backoff | 1s → 60s exponential | On drop or connect failure |
 | Server rejection (`error` message or close code 4000–4099) | Parked | No reconnect until the user reconnects or changes token/URL |
 | Missing `sso_api` or token | Parked | Rechecked every 30s |
@@ -189,7 +190,7 @@ Any other `type` after auth MUST be ignored the same way.
 
 #### Keepalive
 
-A backend MUST send `{"type":"ping"}` about every 30 seconds (checklist step 2, with jitter so connections opened together do not ping on the same tick) and MUST accept `{"type":"pong"}`. The proxy answers each JSON `ping` with a JSON `pong`, and it answers a WebSocket protocol ping frame with a pong frame. Accepting `pong` means reading it and leaving the connection up. No further reply is required. The current proxy has no read timeout, so a missing ping does not by itself drop the socket. Send the ping anyway.
+A backend MUST send `{"type":"ping"}` about every 30 seconds (checklist step 2, with jitter so connections opened together do not ping on the same tick) and MUST accept `{"type":"pong"}`. The proxy answers each JSON `ping` with a JSON `pong`, and it answers a WebSocket protocol ping frame with a pong frame. Accepting `pong` means reading it and leaving the connection up. No further reply is required. After 45 seconds without a message the proxy sends a WebSocket ping frame, which WebSocket libraries answer by themselves, and it connects again if nothing arrives within 15 seconds. A missing ping therefore does not by itself drop the socket. Send the ping anyway.
 
 #### Messages a backend can omit
 

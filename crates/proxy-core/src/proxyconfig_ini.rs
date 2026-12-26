@@ -3,13 +3,15 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use crate::config::{ConfigError, ConfigFileV1};
+use crate::config::{read_text, ConfigError, ConfigFileV1};
 use ini::Ini;
 
 /// Parse ``proxyconfig.ini`` into the native config model.
 pub fn parse_proxyconfig_ini(path: &Path) -> Result<ConfigFileV1, ConfigError> {
-    let ini = Ini::load_from_file_noescape(path)
-        .map_err(|e| ConfigError::Validation(format!("failed to read {}: {e}", path.display())))?;
+    let failed =
+        |e: String| ConfigError::Validation(format!("failed to read {}: {e}", path.display()));
+    let text = read_text(path).map_err(|e| failed(e.to_string()))?;
+    let ini = Ini::load_from_str_noescape(&text).map_err(|e| failed(e.to_string()))?;
     let default = ini
         .section(Some("DEFAULT"))
         .or_else(|| Some(ini.general_section()));
@@ -17,19 +19,19 @@ pub fn parse_proxyconfig_ini(path: &Path) -> Result<ConfigFileV1, ConfigError> {
     // v1 wrote `listen_host = 0.0.0.0` by default, which exposes the proxy to the LAN.
     // Bind loopback unless the user explicitly opts in with `allow_non_loopback = True`.
     let allow_non_loopback = get_bool(default, "allow_non_loopback", false);
-    let listen_host = read_raw_default_value(path, "listen_host")
+    let listen_host = read_raw_default_value(&text, "listen_host")
         .or_else(|| optional_str(default, "listen_host"))
         .filter(|host| allow_non_loopback || crate::config::is_loopback(host))
         .unwrap_or_else(|| "127.0.0.1".to_string());
 
-    let mut sso_backend = read_raw_default_value(path, "sso_api_name")
+    let mut sso_backend = read_raw_default_value(&text, "sso_api_name")
         .unwrap_or_else(|| get_str(default, "sso_api_name", "Good Guys"));
     sso_backend = normalize_backend_name(&sso_backend);
 
     let sso_api_url =
-        read_raw_default_value(path, "sso_api").or_else(|| optional_str(default, "sso_api"));
+        read_raw_default_value(&text, "sso_api").or_else(|| optional_str(default, "sso_api"));
 
-    let mut api_tokens = read_raw_api_tokens_section(path);
+    let mut api_tokens = read_raw_api_tokens_section(&text);
     if api_tokens.is_empty() {
         if let Some(section) = ini.section(Some("api_tokens")) {
             for (key, value) in section.iter() {
@@ -43,7 +45,7 @@ pub fn parse_proxyconfig_ini(path: &Path) -> Result<ConfigFileV1, ConfigError> {
     if !legacy.is_empty() && !api_tokens.contains_key(&sso_backend) {
         api_tokens.insert(sso_backend.clone(), legacy);
     }
-    seed_p99_proxy_legacy_tokens(&mut api_tokens, path, default);
+    seed_p99_proxy_legacy_tokens(&mut api_tokens, &text, default);
 
     let mut sso_backends = HashMap::new();
     if let Some(section) = ini.section(Some("sso_backends")) {
@@ -54,10 +56,10 @@ pub fn parse_proxyconfig_ini(path: &Path) -> Result<ConfigFileV1, ConfigError> {
         }
     }
 
-    // rust-ini treats backslashes as escapes; read path fields from the raw file.
-    let eq_directory = read_raw_default_value(path, "eq_directory")
+    // rust-ini treats backslashes as escapes; read path fields from the raw text.
+    let eq_directory = read_raw_default_value(&text, "eq_directory")
         .or_else(|| optional_str(default, "eq_directory"));
-    let eq_directory_secondary = read_raw_default_value(path, "eq_secondary_directory")
+    let eq_directory_secondary = read_raw_default_value(&text, "eq_secondary_directory")
         .or_else(|| optional_str(default, "eq_secondary_directory"));
     let encryption = ini.section(Some("encryption"));
     let dark_mode = get_bool(default, "dark_mode", true);
@@ -88,9 +90,9 @@ pub fn parse_proxyconfig_ini(path: &Path) -> Result<ConfigFileV1, ConfigError> {
         sso_verify_tls: get_bool(default, "sso_verify_tls", true),
         eq_directory,
         eq_directory_secondary,
-        local_accounts_file: read_raw_default_value(path, "local_accounts_file")
+        local_accounts_file: read_raw_default_value(&text, "local_accounts_file")
             .unwrap_or_else(|| get_str(default, "local_accounts_file", "local_accounts.csv")),
-        local_characters_file: read_raw_default_value(path, "local_characters_file")
+        local_characters_file: read_raw_default_value(&text, "local_characters_file")
             .unwrap_or_else(|| get_str(default, "local_characters_file", "local_characters.csv")),
         encryption_key: encryption
             .and_then(|section| section.get("key"))
@@ -137,7 +139,10 @@ fn write_proxyconfig_ini_impl(
         std::fs::create_dir_all(parent)?;
     }
 
-    let original = std::fs::read_to_string(path).unwrap_or_default();
+    let original = match read_text(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        original => original?,
+    };
     let newline = if original.contains("\r\n") {
         "\r\n"
     } else {
@@ -314,19 +319,15 @@ fn parse_encryption_bytes(raw: &str) -> Option<[u8; 8]> {
     Some(bytes)
 }
 
-/// Visit every ``key = value`` assignment in a raw INI file without INI escape
+/// Visit every ``key = value`` assignment in raw INI text without INI escape
 /// processing (so Windows paths keep their ``\``).
 ///
 /// The visitor receives the current section name (empty string for the implicit
 /// top-of-file / ``[DEFAULT]`` region) plus the trimmed key and value. Blank
-/// lines and ``#``/``;`` comments are skipped. Does nothing if the file cannot
-/// be read.
-fn for_each_raw_assignment<F: FnMut(&str, &str, &str)>(ini_path: &Path, mut visit: F) {
-    let Ok(content) = std::fs::read_to_string(ini_path) else {
-        return;
-    };
+/// lines and ``#``/``;`` comments are skipped.
+fn for_each_raw_assignment<F: FnMut(&str, &str, &str)>(text: &str, mut visit: F) {
     let mut section = String::new();
-    for line in content.lines() {
+    for line in text.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
             continue;
@@ -342,9 +343,9 @@ fn for_each_raw_assignment<F: FnMut(&str, &str, &str)>(ini_path: &Path, mut visi
 }
 
 /// Read a ``[DEFAULT]`` key without INI escape processing (Windows paths keep ``\``).
-fn read_raw_default_value(ini_path: &Path, key: &str) -> Option<String> {
+fn read_raw_default_value(text: &str, key: &str) -> Option<String> {
     let mut found = None;
-    for_each_raw_assignment(ini_path, |section, k, v| {
+    for_each_raw_assignment(text, |section, k, v| {
         if found.is_some() {
             return;
         }
@@ -356,10 +357,10 @@ fn read_raw_default_value(ini_path: &Path, key: &str) -> Option<String> {
     found
 }
 
-/// Parse ``[api_tokens]`` directly from the file (keys may contain spaces).
-fn read_raw_api_tokens_section(ini_path: &Path) -> HashMap<String, String> {
+/// Parse ``[api_tokens]`` directly from the text (keys may contain spaces).
+fn read_raw_api_tokens_section(text: &str) -> HashMap<String, String> {
     let mut tokens = HashMap::new();
-    for_each_raw_assignment(ini_path, |section, key, value| {
+    for_each_raw_assignment(text, |section, key, value| {
         if section.eq_ignore_ascii_case("api_tokens") && !value.is_empty() {
             insert_backend_value(&mut tokens, key, value.to_string());
         }
@@ -392,11 +393,11 @@ fn insert_backend_value(map: &mut HashMap<String, String>, key: &str, value: Str
 /// When legacy INI used ``P99 Login Proxy`` as the backend, seed the Good Guys token.
 fn seed_p99_proxy_legacy_tokens(
     api_tokens: &mut HashMap<String, String>,
-    ini_path: &Path,
+    text: &str,
     default: Option<&ini::Properties>,
 ) {
     let mut legacy_token: Option<String> = None;
-    for_each_raw_assignment(ini_path, |section, key, value| {
+    for_each_raw_assignment(text, |section, key, value| {
         if section.eq_ignore_ascii_case("api_tokens")
             && (key == "P99 Login Proxy" || key == "P99 Login Proxy (GG)")
             && !value.is_empty()
@@ -404,7 +405,7 @@ fn seed_p99_proxy_legacy_tokens(
             legacy_token = Some(value.to_string());
         }
     });
-    let backend_name = read_raw_default_value(ini_path, "sso_api_name")
+    let backend_name = read_raw_default_value(text, "sso_api_name")
         .or_else(|| default.and_then(|s| s.get("sso_api_name").map(str::to_string)))
         .unwrap_or_default();
     if legacy_token.is_none()

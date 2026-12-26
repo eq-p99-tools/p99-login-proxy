@@ -22,6 +22,22 @@ const RECONNECT_MIN: Duration = Duration::from_secs(1);
 const RECONNECT_MAX: Duration = Duration::from_secs(60);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// How long the backend may be silent. A line that dies while the computer
+/// sleeps or changes networks gives no error, so reading alone never ends.
+#[derive(Clone, Copy)]
+struct Patience {
+    /// Then it is asked for a sign of life. The reference backend sends
+    /// something every 30 seconds by itself.
+    silence: Duration,
+    /// Without an answer in this time, the line is dead.
+    answer: Duration,
+}
+
+const PATIENCE: Patience = Patience {
+    silence: Duration::from_secs(45),
+    answer: Duration::from_secs(15),
+};
+
 #[derive(Debug, Clone)]
 pub struct SsoClientConfig {
     pub api_url: String,
@@ -53,10 +69,10 @@ impl LoginAuthResult {
     }
 }
 
-type WsSender = futures_util::stream::SplitSink<
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
-    Message,
->;
+type WsStream =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+type WsSender = futures_util::stream::SplitSink<WsStream, Message>;
+type WsReceiver = futures_util::stream::SplitStream<WsStream>;
 
 struct SsoClientInner {
     config: SsoClientConfig,
@@ -516,7 +532,7 @@ impl WsHandle {
         let child = cancel.child_token();
 
         let task = tokio::spawn(async move {
-            run_ws_loop(client_task, config, token, child, on_state).await;
+            run_ws_loop(client_task, config, token, child, on_state, PATIENCE).await;
         });
 
         Self {
@@ -573,6 +589,7 @@ async fn run_ws_loop(
     token: SecretString,
     cancel: CancellationToken,
     on_state: Option<tokio::sync::mpsc::Sender<WsStateEvent>>,
+    patience: Patience,
 ) {
     let mut delay = RECONNECT_MIN;
 
@@ -661,7 +678,7 @@ async fn run_ws_loop(
                             teardown(&client, &on_state, true, false).await;
                             return;
                         }
-                        msg = read.next() => {
+                        msg = next_message(&mut read, &write, patience) => {
                             match msg {
                                 Some(Ok(Message::Text(text))) => {
                                     if matches!(
@@ -726,6 +743,33 @@ async fn run_ws_loop(
 
         sleep_backoff(&cancel, delay).await;
         delay = (delay * 2).min(RECONNECT_MAX);
+    }
+}
+
+/// The next message, or `None` once the line is closed or dead. Every WebSocket
+/// server answers a ping by itself, so a backend with nothing to say stays connected.
+async fn next_message(
+    read: &mut WsReceiver,
+    write: &Mutex<WsSender>,
+    patience: Patience,
+) -> Option<Result<Message, tokio_tungstenite::tungstenite::Error>> {
+    if let Ok(message) = tokio::time::timeout(patience.silence, read.next()).await {
+        return message;
+    }
+    let asked = async {
+        let _ = write
+            .lock()
+            .await
+            .send(Message::Ping(Default::default()))
+            .await;
+        read.next().await
+    };
+    match tokio::time::timeout(patience.answer, asked).await {
+        Ok(message) => message,
+        Err(_) => {
+            warn!("the SSO server no longer answers, connecting again");
+            None
+        }
     }
 }
 
@@ -1284,6 +1328,105 @@ mod tests {
         }))
         .await;
         assert!(empty.notes.is_none());
+    }
+
+    /// The proxy's side of a connection to a backend on this machine.
+    fn connect(listener: &tokio::net::TcpListener, patience: Patience) -> SsoClient {
+        let config = SsoClientConfig {
+            api_url: format!("http://{}", listener.local_addr().expect("address")),
+            ..test_client_config()
+        };
+        let token = SecretString::from("token");
+        let client = SsoClient::new(config.clone(), token.clone());
+        tokio::spawn(run_ws_loop(
+            client.clone(),
+            config,
+            token,
+            CancellationToken::new(),
+            None,
+            patience,
+        ));
+        client
+    }
+
+    type BackendLine = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
+
+    /// The backend's side: takes the next connection and lets the proxy in.
+    async fn let_in(listener: &tokio::net::TcpListener) -> BackendLine {
+        let (stream, _) = listener.accept().await.expect("connection");
+        let mut line = tokio_tungstenite::accept_async(stream).await.expect("open");
+        let auth = line.next().await.expect("message").expect("auth");
+        assert!(auth.to_text().expect("text").contains("\"auth\""));
+        let state = json!({ "type": "full_state", "account_tree": {} }).to_string();
+        line.send(Message::text(state)).await.expect("full_state");
+        line
+    }
+
+    /// One login over this line, until `real_user` has come back.
+    async fn login(client: &SsoClient, line: &mut BackendLine) -> LoginAuthResult {
+        while !client.is_connected() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let answer = async {
+            let asked = loop {
+                match line.next().await.expect("open line").expect("message") {
+                    Message::Text(text) => break serde_json::from_str::<Value>(&text).unwrap(),
+                    _ => continue,
+                }
+            };
+            let answer = json!({
+                "type": "login_auth_response",
+                "request_id": asked["request_id"],
+                "real_user": "realbot01",
+            });
+            line.send(Message::text(answer.to_string())).await.unwrap();
+        };
+        tokio::join!(client.request_login_auth("bot"), answer).0
+    }
+
+    /// Fails where a missing connection or message would wait forever.
+    async fn in_time(test: impl std::future::Future<Output = ()>) {
+        let limit = Duration::from_secs(20);
+        tokio::time::timeout(limit, test).await.expect("in time");
+    }
+
+    #[tokio::test]
+    async fn a_line_that_died_silently_is_replaced() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let patience = Patience {
+            silence: Duration::from_millis(50),
+            answer: Duration::from_millis(500),
+        };
+        let client = connect(&listener, patience);
+        in_time(async {
+            // Open, but nothing comes back any more, not even an answer to a ping.
+            let _dead = let_in(&listener).await;
+            let mut fresh = let_in(&listener).await;
+            let result = login(&client, &mut fresh).await;
+            assert_eq!(result.real_user.as_deref(), Some("realbot01"));
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_backend_with_nothing_to_say_stays_connected() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let patience = Patience {
+            silence: Duration::from_millis(50),
+            answer: Duration::from_secs(20),
+        };
+        let client = connect(&listener, patience);
+        in_time(async {
+            let mut line = let_in(&listener).await;
+            // Reading a ping answers it.
+            for _ in 0..3 {
+                let message = line.next().await.expect("open line").expect("message");
+                assert!(message.is_ping(), "{message:?}");
+            }
+            let result = login(&client, &mut line).await;
+            assert_eq!(result.real_user.as_deref(), Some("realbot01"));
+        })
+        .await;
     }
 
     #[tokio::test]

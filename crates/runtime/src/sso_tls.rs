@@ -6,6 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use proxy_core::SsoCaBundleMode;
+use rustls::crypto::WebPkiSupportedAlgorithms;
 use rustls::RootCertStore;
 use tokio_tungstenite::Connector;
 
@@ -14,9 +15,11 @@ pub fn build_tls_connector(
     ca_bundle: &SsoCaBundleMode,
 ) -> Result<Connector, String> {
     if !verify_tls {
-        let cfg = rustls::ClientConfig::builder()
+        let builder = rustls::ClientConfig::builder();
+        let verifier = NoVerifier(builder.crypto_provider().signature_verification_algorithms);
+        let cfg = builder
             .dangerous()
-            .with_custom_certificate_verifier(Arc::new(NoVerifier))
+            .with_custom_certificate_verifier(Arc::new(verifier))
             .with_no_client_auth();
         return Ok(Connector::Rustls(Arc::new(cfg)));
     }
@@ -79,8 +82,9 @@ fn load_custom_roots(path: &Path) -> Result<RootCertStore, String> {
     Ok(store)
 }
 
+/// Accepts any certificate and offers every signature scheme of the TLS library.
 #[derive(Debug)]
-struct NoVerifier;
+struct NoVerifier(WebPkiSupportedAlgorithms);
 
 impl rustls::client::danger::ServerCertVerifier for NoVerifier {
     fn verify_server_cert(
@@ -113,11 +117,7 @@ impl rustls::client::danger::ServerCertVerifier for NoVerifier {
     }
 
     fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        vec![
-            rustls::SignatureScheme::RSA_PKCS1_SHA256,
-            rustls::SignatureScheme::ECDSA_NISTP256_SHA256,
-            rustls::SignatureScheme::ED25519,
-        ]
+        self.0.supported_schemes()
     }
 }
 
@@ -128,5 +128,15 @@ mod tests {
     #[test]
     fn builds_disabled_verifier_connector() {
         build_tls_connector(false, &SsoCaBundleMode::WebpkiRoots).unwrap();
+    }
+
+    #[test]
+    fn a_disabled_verifier_offers_what_tls_1_3_needs_for_an_rsa_certificate() {
+        use rustls::client::danger::ServerCertVerifier;
+
+        let builder = rustls::ClientConfig::builder();
+        let algorithms = builder.crypto_provider().signature_verification_algorithms;
+        let schemes = NoVerifier(algorithms).supported_verify_schemes();
+        assert!(schemes.contains(&rustls::SignatureScheme::RSA_PSS_SHA256));
     }
 }

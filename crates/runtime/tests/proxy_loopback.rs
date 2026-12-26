@@ -102,3 +102,66 @@ async fn proxy_relays_session_handshake() {
     handle.stop().await;
     upstream_task.await.unwrap();
 }
+
+#[tokio::test]
+async fn only_the_login_server_is_heard() {
+    let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let config = ProxyRuntimeConfig::loopback_test(server.local_addr().unwrap().port(), 0);
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let (event_tx, _event_rx) = tokio::sync::mpsc::channel(8);
+    let local = ProxyLocalData::default();
+    let handle = runtime::udp::UdpProxyHandle::start(config, local, cancel, event_tx, None)
+        .await
+        .expect("start proxy");
+
+    let eq = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let request = build_session_request();
+    eq.send_to(&request, handle.listen_addr).await.unwrap();
+    let mut buf = [0u8; 512];
+    let (_, proxy) = server.recv_from(&mut buf).await.unwrap();
+
+    let stranger = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    stranger.send_to(&request, proxy).await.unwrap();
+    server
+        .send_to(&build_session_response(), proxy)
+        .await
+        .unwrap();
+    let answer = timeout(Duration::from_secs(2), eq.recv(&mut buf))
+        .await
+        .expect("EQ still gets the server's answer")
+        .unwrap();
+    assert_eq!(
+        transport_opcode(&buf[..answer]),
+        TransportOp::SessionResponse as u16
+    );
+    assert!(
+        server.try_recv(&mut buf).is_err(),
+        "nothing went to the server"
+    );
+
+    handle.stop().await;
+}
+
+#[tokio::test]
+async fn proxy_starts_and_stops_while_the_login_server_is_unreachable() {
+    let mut config = ProxyRuntimeConfig::loopback_test(5998, 0);
+    config.upstream_host = "login.invalid".into();
+    config.listen_port = 0;
+
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let (event_tx, _event_rx) = tokio::sync::mpsc::channel(8);
+    let handle = runtime::udp::UdpProxyHandle::start(
+        config,
+        ProxyLocalData::default(),
+        cancel.child_token(),
+        event_tx,
+        None,
+    )
+    .await
+    .expect("start proxy");
+
+    assert_ne!(handle.listen_addr.port(), 0);
+    timeout(Duration::from_secs(2), handle.stop())
+        .await
+        .expect("stopping must not wait for the login server");
+}

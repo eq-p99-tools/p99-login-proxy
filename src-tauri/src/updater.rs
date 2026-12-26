@@ -609,7 +609,7 @@ pub async fn install_update(app: &AppHandle, target_version_raw: &str) -> Result
     }
     #[cfg(target_os = "linux")]
     {
-        replace_appimage(&bytes)
+        replace_appimage(running_appimage()?, &bytes)
     }
     #[cfg(target_os = "macos")]
     {
@@ -700,11 +700,14 @@ fn write_update_executable(path: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 #[cfg(target_os = "linux")]
-fn replace_appimage(bytes: &[u8]) -> Result<PathBuf, String> {
-    let appimage_path = std::env::var("APPIMAGE").map_err(|_| {
+fn running_appimage() -> Result<PathBuf, String> {
+    std::env::var("APPIMAGE").map(PathBuf::from).map_err(|_| {
         "Automatic updates require launching the AppImage. Download the latest AppImage from GitHub instead.".to_string()
-    })?;
-    let target = PathBuf::from(&appimage_path);
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn replace_appimage(target: PathBuf, bytes: &[u8]) -> Result<PathBuf, String> {
     let parent = target
         .parent()
         .ok_or_else(|| "AppImage path has no parent directory".to_string())?;
@@ -1282,9 +1285,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let appimage = dir.path().join("P99LoginProxy.AppImage");
         std::fs::write(&appimage, b"old").unwrap();
-        std::env::set_var("APPIMAGE", &appimage);
 
-        let launch = replace_appimage(b"new").unwrap();
+        let launch = replace_appimage(appimage.clone(), b"new").unwrap();
         assert_eq!(launch, appimage);
         assert_eq!(std::fs::read(&appimage).unwrap(), b"new");
         let mode = std::fs::metadata(&appimage).unwrap().permissions().mode() & 0o777;

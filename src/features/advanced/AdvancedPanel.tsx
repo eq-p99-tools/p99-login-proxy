@@ -77,6 +77,8 @@ export function AdvancedPanel() {
         await refresh();
       }
     } catch (e) {
+      // The folder is in use even if its log could not be switched on.
+      await refresh();
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);

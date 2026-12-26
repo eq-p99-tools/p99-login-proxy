@@ -9,7 +9,7 @@ use tracing::{error, info, warn};
 use crate::config::{ProxyLocalData, ProxyRuntimeConfig};
 use crate::events::{AppEvent, ProxyStatus};
 use crate::proxy::LoginProxyEngine;
-use crate::upstream::{is_upstream_peer, resolve_upstream};
+use crate::upstream::{is_upstream_peer, resolve_upstream, until_ok};
 use crate::websocket::{LoginAuthResult, SsoClient};
 
 pub struct UdpProxyHandle {
@@ -32,28 +32,16 @@ impl UdpProxyHandle {
         event_tx: tokio::sync::mpsc::Sender<AppEvent>,
         sso: Option<SsoClient>,
     ) -> Result<Self, String> {
-        let upstream = resolve_upstream(&config.upstream_host, config.upstream_port).await?;
-
         // EQ talks to `socket` on the configured (normally loopback) address. The login
-        // server talks to `upstream_socket`, an ephemeral socket connected to it: a socket
-        // bound to loopback cannot reach an external host on Windows (WSAENETUNREACH), and
-        // connecting makes the OS drop datagrams from anyone but the login server.
+        // server talks to `upstream_socket`, an ephemeral one: a socket bound to loopback
+        // cannot reach an external host on Windows (WSAENETUNREACH).
         let bind_addr = format!("{}:{}", config.listen_host, config.listen_port);
         let socket = UdpSocket::bind(&bind_addr)
             .await
             .map_err(|e| format!("bind {bind_addr}: {e}"))?;
-        let upstream_socket = UdpSocket::bind(upstream_bind_addr(upstream))
-            .await
-            .map_err(|e| format!("bind upstream socket: {e}"))?;
-        upstream_socket
-            .connect(upstream)
-            .await
-            .map_err(|e| format!("connect upstream {upstream}: {e}"))?;
-
         let local_addr = socket.local_addr().map_err(|e| e.to_string())?;
         info!(
             listen = %local_addr,
-            upstream = %upstream,
             proxy_only = config.proxy_only,
             "UDP login proxy started"
         );
@@ -68,6 +56,11 @@ impl UdpProxyHandle {
         let (update_tx, mut update_rx) = tokio::sync::mpsc::unbounded_channel();
 
         let task = tokio::spawn(async move {
+            let (upstream, upstream_socket) = tokio::select! {
+                _ = child.cancelled() => return,
+                found = find_upstream(&config, &socket) => found,
+            };
+            info!(%upstream, "found the login server");
             let mut active_sso = sso;
             let mut engine = LoginProxyEngine::with_sso(config, local, active_sso.clone());
             let mut client_buf = vec![0u8; 65535];
@@ -88,8 +81,9 @@ impl UdpProxyHandle {
                     recv = socket.recv_from(&mut client_buf) => {
                         recv.map(|(len, peer)| (&client_buf[..len], peer))
                     }
-                    recv = upstream_socket.recv(&mut upstream_buf) => {
-                        recv.map(|len| (&upstream_buf[..len], upstream))
+                    recv = upstream_socket.recv_from(&mut upstream_buf) => match recv {
+                        Ok((_, peer)) if !is_upstream_peer(peer, upstream) => continue,
+                        recv => recv.map(|(len, _)| (&upstream_buf[..len], upstream)),
                     }
                 };
                 let (packet, peer) = match recv {
@@ -147,7 +141,7 @@ impl UdpProxyHandle {
                     );
                 }
                 for out in actions.send_upstream {
-                    if let Err(e) = upstream_socket.send(&out).await {
+                    if let Err(e) = upstream_socket.send_to(&out, upstream).await {
                         error!(%e, "send to upstream failed");
                     }
                 }
@@ -241,13 +235,32 @@ fn login_notes_event(username: &str, auth: &LoginAuthResult) -> Option<AppEvent>
     })
 }
 
-/// Ephemeral wildcard address in the upstream's family, so the OS picks the route.
-fn upstream_bind_addr(upstream: SocketAddr) -> SocketAddr {
+/// Waits for the login server and then drops what EQ sent meanwhile. EQ repeats
+/// its current request, and older ones belong to logins it has given up. The
+/// server would answer only the oldest of them.
+async fn find_upstream(config: &ProxyRuntimeConfig, eq: &UdpSocket) -> (SocketAddr, UdpSocket) {
+    let found = until_ok(|| async {
+        let upstream = resolve_upstream(&config.upstream_host, config.upstream_port).await?;
+        let socket = bind_upstream(upstream)
+            .await
+            .map_err(|e| format!("bind upstream socket: {e}"))?;
+        Ok((upstream, socket))
+    })
+    .await;
+    let mut buf = [0; 2048];
+    while eq.try_recv_from(&mut buf).is_ok() {}
+    found
+}
+
+/// An ephemeral socket in the upstream's family. The OS picks route and source address
+/// for each datagram. Connecting the socket would pin the address of this moment, and
+/// once a network change takes that away, nothing could be sent any more.
+async fn bind_upstream(upstream: SocketAddr) -> std::io::Result<UdpSocket> {
     let ip = match upstream {
         SocketAddr::V4(_) => IpAddr::V4(Ipv4Addr::UNSPECIFIED),
         SocketAddr::V6(_) => IpAddr::V6(Ipv6Addr::UNSPECIFIED),
     };
-    SocketAddr::new(ip, 0)
+    UdpSocket::bind((ip, 0)).await
 }
 
 #[cfg(test)]
@@ -269,6 +282,28 @@ mod tests {
             account: Some("Kael factioned".into()),
             characters: [("Zzzz".to_string(), "Bound in Kael".to_string())].into(),
         }
+    }
+
+    #[tokio::test]
+    async fn drops_what_waited_and_reads_what_comes_next() {
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let eq = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let send = |packet| eq.send_to(packet, socket.local_addr().unwrap()).unwrap();
+        send(b"older");
+        send(b"old");
+        socket.readable().await.unwrap();
+        find_upstream(&ProxyRuntimeConfig::loopback_test(5998, 0), &socket).await;
+        send(b"new");
+        let mut buf = [0; 16];
+        let (len, _) = socket.recv_from(&mut buf).await.unwrap();
+        assert_eq!(&buf[..len], b"new");
+    }
+
+    #[tokio::test]
+    async fn the_upstream_socket_pins_no_address() {
+        let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let socket = bind_upstream(server.local_addr().unwrap()).await.unwrap();
+        assert!(socket.local_addr().unwrap().ip().is_unspecified());
     }
 
     #[test]

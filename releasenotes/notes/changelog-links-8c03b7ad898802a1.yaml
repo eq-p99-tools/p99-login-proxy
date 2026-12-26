@@ -1,0 +1,2 @@
+fixes:
+  - "Links in the **Changelog** tab open in your browser. Before, clicking one replaced the app with the web page."

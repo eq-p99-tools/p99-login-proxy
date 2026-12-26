@@ -1,0 +1,2 @@
+fixes:
+  - "Adding a local account no longer replaces one with the same name, and an alias can no longer take over another account. The app now says which account already uses the name."

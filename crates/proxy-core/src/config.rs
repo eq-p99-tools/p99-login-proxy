@@ -392,6 +392,26 @@ pub fn is_loopback(host: &str) -> bool {
     host == "localhost" || host.parse::<Ipv4Addr>().is_ok_and(|a| a.is_loopback())
 }
 
+/// Reads a file that v1, Excel or Notepad may have written. Text that isn't
+/// UTF-8 is read as Windows-1252, and a byte order mark is left out.
+pub(crate) fn read_text(path: &Path) -> std::io::Result<String> {
+    let text = String::from_utf8(std::fs::read(path)?)
+        .unwrap_or_else(|error| error.into_bytes().into_iter().map(windows_1252).collect());
+    Ok(text.trim_start_matches('\u{feff}').to_string())
+}
+
+fn windows_1252(byte: u8) -> char {
+    const FROM_0X80: [char; 32] = [
+        '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž',
+        '\u{8f}', '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{9d}',
+        'ž', 'Ÿ',
+    ];
+    match byte {
+        0x80..=0x9f => FROM_0X80[usize::from(byte - 0x80)],
+        _ => char::from(byte),
+    }
+}
+
 pub fn load_config_file(path: &Path) -> Result<ConfigFileV1, ConfigError> {
     crate::proxyconfig_ini::parse_proxyconfig_ini(path)
 }

@@ -22,6 +22,6 @@ pub use log_store::{format_app_event, LogLine, LogStore};
 pub use proxy::{LoginProxyEngine, ProxyActions, SsoAuthPending};
 pub use proxy_stats::{ProxyStatsTracker, ProxyStatsView};
 pub use secrets::{PersistentSecretStore, SecretStore, SessionSecretStore};
-pub use status::{RuntimeSnapshot, RuntimeStateView};
+pub use status::RuntimeSnapshot;
 pub use supervisor::AppSupervisor;
 pub use websocket::{LoginAuthResult, SsoClient, SsoClientConfig, WsHandle, WsStateEvent};

@@ -1,0 +1,2 @@
+fixes:
+  - "**Browse…** on the **Advanced** tab accepts only `eqgame.exe`, and uses its folder at once even if logging could not be switched on there. Before, the app showed an error, but used the folder after a restart."

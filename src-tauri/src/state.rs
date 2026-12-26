@@ -9,7 +9,7 @@ use crate::notifications::notify_login_proxied;
 use crate::tray::{refresh_tray_tooltip, update_toggle_menu_label};
 use proxy_core::model::ProxyLifecycle;
 use runtime::events::AppEvent;
-use runtime::{format_app_event, AppSupervisor, LogStore, ModalLevel, RuntimeStateView};
+use runtime::{format_app_event, AppSupervisor, LogStore, ModalLevel};
 use tauri::{AppHandle, Emitter};
 use tokio::sync::{mpsc, watch, Mutex};
 use tracing::Level;
@@ -207,19 +207,13 @@ fn spawn_snapshot_emitter(
                 break;
             }
             let snap = rx.borrow().clone();
-            let proxy_mode = snap.stats.proxy_mode;
-            let view = RuntimeStateView {
-                bootstrap: snap.bootstrap,
-                proxy: snap.proxy,
-                stats: snap.stats,
-            };
-            let _ = app.emit("runtime-state", &view);
+            let _ = app.emit("runtime-state", &snap);
 
             let backend = {
                 let sup = supervisor.lock().await;
                 sup.sso_backend().to_string()
             };
-            let icon_state = (proxy_mode, backend);
+            let icon_state = (snap.stats.proxy_mode, backend);
             if last_icon_state.as_ref() != Some(&icon_state) {
                 update_tray_and_window_icons(&app, icon_state.0, &icon_state.1);
                 update_toggle_menu_label(&app);

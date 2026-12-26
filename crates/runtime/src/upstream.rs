@@ -1,8 +1,14 @@
 //! Parse and resolve upstream login server endpoints.
 
+use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
+use std::time::Duration;
 
 use proxy_core::split_host_port;
+use tracing::warn;
+
+/// How long to wait before the next try to find the login server.
+const RETRY: Duration = Duration::from_secs(5);
 
 /// Normalize mapped IPv6 addresses so peer comparisons match Python's IPv4 `EQEMU_ADDR`.
 pub fn normalize_addr(addr: SocketAddr) -> SocketAddr {
@@ -19,6 +25,26 @@ pub fn normalize_addr(addr: SocketAddr) -> SocketAddr {
 /// True when *peer* is the resolved upstream login server (IP + port).
 pub fn is_upstream_peer(peer: SocketAddr, upstream: SocketAddr) -> bool {
     normalize_addr(peer) == normalize_addr(upstream)
+}
+
+/// Repeats an attempt until it works. At sign-in and after sleep, the network can
+/// come up later than the proxy.
+pub(crate) async fn until_ok<T, F>(mut attempt: impl FnMut() -> F) -> T
+where
+    F: Future<Output = Result<T, String>>,
+{
+    let mut told = false;
+    loop {
+        match attempt().await {
+            Ok(value) => return value,
+            Err(error) if !told => {
+                warn!(%error, "login server not reachable yet, still trying");
+                told = true;
+            }
+            Err(_) => {}
+        }
+        tokio::time::sleep(RETRY).await;
+    }
 }
 
 pub async fn resolve_upstream(host: &str, port: u16) -> Result<SocketAddr, String> {
@@ -48,9 +74,7 @@ pub async fn resolve_upstream(host: &str, port: u16) -> Result<SocketAddr, Strin
                 return Ok(addr);
             }
         }
-        Err(e) => {
-            tracing::warn!(%target, error = %e, "upstream DNS lookup failed");
-        }
+        Err(e) => return Err(format!("could not resolve upstream {target}: {e}")),
     }
 
     Err(format!("could not resolve upstream {target}"))
@@ -61,7 +85,22 @@ mod tests {
     use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 
     use super::split_host_port;
-    use super::{is_upstream_peer, normalize_addr};
+    use super::{is_upstream_peer, normalize_addr, until_ok};
+
+    #[tokio::test(start_paused = true)]
+    async fn tries_until_the_network_is_up() {
+        let mut tries = 0;
+        let found = until_ok(|| {
+            tries += 1;
+            std::future::ready(if tries < 3 {
+                Err("no network".to_string())
+            } else {
+                Ok("found")
+            })
+        })
+        .await;
+        assert_eq!((found, tries), ("found", 3));
+    }
 
     #[test]
     fn splits_host_and_port() {

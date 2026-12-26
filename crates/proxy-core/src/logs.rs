@@ -262,7 +262,9 @@ impl LogPatterns {
     }
 
     pub fn classify(&self, line: &str) -> LogEvent {
-        if let Some(caps) = self.zone_enter.captures(line) {
+        let entered = self.zone_enter.captures(line);
+        // "an Arena (PvP) area" and the like are places within the zone.
+        if let Some(caps) = entered.filter(|caps| !caps["zone"].starts_with("an ")) {
             return LogEvent {
                 kind: LogEventKind::ZoneEnter,
                 character: None,
@@ -416,10 +418,12 @@ impl LogPatterns {
         }
     }
 
+    /// How many bytes at the end of a log [`Self::tail_offset`] looks at.
+    pub const TAIL_WINDOW: usize = 1000;
+
     pub fn tail_offset(content: &[u8]) -> usize {
         const MARKER: &[u8] = b"Welcome to EverQuest!";
-        const WINDOW: usize = 1000;
-        let start = content.len().saturating_sub(WINDOW);
+        let start = content.len().saturating_sub(Self::TAIL_WINDOW);
         let slice = &content[start..];
         if let Some(pos) = slice.windows(MARKER.len()).rposition(|w| w == MARKER) {
             start + pos + MARKER.len()
@@ -489,6 +493,21 @@ mod tests {
             Path::new("eqlog_Hero_P1999Green.txt"),
             &[] as &[String]
         ));
+    }
+
+    #[test]
+    fn an_area_within_a_zone_is_not_a_new_zone() {
+        let patterns = LogPatterns::default();
+        let enter = |place| patterns.classify(&format!("{TS}You have entered {place}."));
+        let zone = enter("The Arena");
+        assert_eq!(zone.kind, LogEventKind::ZoneEnter);
+        assert_eq!(zone.zone.as_deref(), Some("The Arena"));
+        for area in [
+            "an Arena (PvP) area",
+            "an area where levitation effects do not function",
+        ] {
+            assert_eq!(enter(area).kind, LogEventKind::Unknown, "{area}");
+        }
     }
 
     #[test]

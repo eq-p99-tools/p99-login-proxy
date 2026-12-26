@@ -1,0 +1,2 @@
+fixes:
+  - "Logging in works again after your network drops for a moment or you switch off a VPN. Before, the proxy had to be restarted."
