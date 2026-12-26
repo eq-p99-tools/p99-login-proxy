@@ -806,6 +806,12 @@ impl AppSupervisor {
             snap.bootstrap.listen_port = addr.port();
             snap.proxy.listen_address = addr.to_string();
         }
+        if snap.bootstrap.proxy_lifecycle != ProxyLifecycle::Running
+            || self.eq_directory.is_none()
+            || eq_status.eqhost_proxy_enabled
+        {
+            snap.bootstrap.eqhost_warning = None;
+        }
         snap.stats = self.stats.snapshot(
             &snap.bootstrap.listen_address,
             snap.bootstrap.listen_port,
@@ -827,6 +833,7 @@ impl AppSupervisor {
     /// Parity with Python `eq_config.enable_proxy()` on startup / mode change.
     fn ensure_eqhost_proxy_enabled(&self) {
         let Some(ref eq_dir) = self.eq_directory else {
+            self.touch_snapshot();
             return;
         };
         let proxy_host = eqhost_connect_host(&self.proxy_config.listen_host);
@@ -835,6 +842,7 @@ impl AppSupervisor {
             proxy_host,
             self.proxy_config.listen_port,
         ) {
+            self.touch_snapshot();
             return;
         }
         if let Err(e) = EqHostWriter::enable_proxy(
@@ -845,6 +853,19 @@ impl AppSupervisor {
             self.proxy_config.upstream_port,
         ) {
             warn!(dir = %eq_dir.display(), error = %e, "failed to enable eqhost proxy line");
+            // Keep paths, file contents and raw OS errors out of the window.
+            use proxy_core::eqhost::EqHostError;
+            let message = match e {
+                EqHostError::InvalidDirectory => "Choose the folder containing eqgame.exe on the Advanced tab.",
+                EqHostError::Io(ref io) if io.kind() == std::io::ErrorKind::InvalidData =>
+                    "A setting in eqhost.txt or eqhost.txt.bak is not valid UTF-8. Check both files and save the settings as UTF-8, then restart the proxy.",
+                _ => "Check that you can read and write eqhost.txt and its backup in the EverQuest folder, then restart the proxy.",
+            };
+            self.snapshot_tx.send_modify(|snap| {
+                let bootstrap = &mut snap.bootstrap;
+                bootstrap.eqhost_warning_id = bootstrap.eqhost_warning_id.wrapping_add(1);
+                bootstrap.eqhost_warning = Some(message.to_owned());
+            });
         } else {
             info!(dir = %eq_dir.display(), "eqhost.txt updated for proxy");
             self.touch_snapshot();

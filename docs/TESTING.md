@@ -88,6 +88,18 @@ original bytes. Without a direct server line, the proxy uses the first direct
 host from the backup or the configured login server. An unreadable file stops the
 automatic change. **Restore Backup** explicitly chooses the backup instead.
 
+### 6. Check the host file warning
+
+With the proxy stopped, use a disposable folder and put a non-UTF-8 byte in
+a setting in `eqhost.txt`. Start the proxy. Check that a warning explains
+what to fix and that **OK** leaves the proxy running. The warning should stay
+closed as the window refreshes. Choose a second disposable EverQuest folder with
+the same problem. Check that the warning appears again, once. Repair the setting
+in that folder and restart. Check that the warning is gone and **EQ Config** reports
+the host change. Repeat with a folder where the file cannot be written.
+
+![Warning about an unreadable setting in the host file or its backup](eqhost-warning.png)
+
 ## Logs & debugging
 
 - **Log** tab shows recent runtime lines (polls every 1.5s); **Clear** resets the in-app buffer

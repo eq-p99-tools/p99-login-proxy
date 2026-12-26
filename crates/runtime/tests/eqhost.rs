@@ -39,10 +39,62 @@ async fn eqhost_leads_to_the_proxy_only_in_its_folder_and_while_it_runs() {
     drop(old);
 
     let (mut supervisor, _snapshots, _events) = AppSupervisor::new();
+    let path = folders[0].join("eqhost.txt");
+    let invalid = b"[LoginServer]\nHost=private-value\xff\n";
+    std::fs::write(&path, invalid).unwrap();
     supervisor
         .set_proxy_mode_selection(ProxyMode::EnabledProxyOnly)
         .await
         .unwrap();
+    let warning = |state: &AppSupervisor| {
+        let snapshot = serde_json::to_value(state.runtime_state().bootstrap).unwrap();
+        assert!(snapshot["startup_error"].is_null());
+        snapshot["eqhost_warning"].as_str().map(str::to_owned)
+    };
+    assert!(supervisor.udp_listener_running());
+    let message = warning(&supervisor).expect("unreadable host settings need a warning");
+    assert!(message.contains("UTF-8"));
+    assert!(!message.contains("private-value"));
+    assert_eq!(std::fs::read(&path).unwrap(), invalid);
+
+    // A refresh keeps the same warning, but a new failure gets a new identity.
+    let warning_id = |state: &AppSupervisor| {
+        serde_json::to_value(state.runtime_state().bootstrap).unwrap()["eqhost_warning_id"]
+            .as_u64()
+            .expect("a failed switch needs a warning id")
+    };
+    let first = warning_id(&supervisor);
+    supervisor.touch_snapshot();
+    assert_eq!(warning_id(&supervisor), first);
+    let other = folders[1].join("eqhost.txt");
+    std::fs::write(&other, invalid).unwrap();
+    supervisor.set_eq_directory(Some(folders[1].clone()));
+    assert_eq!(warning(&supervisor), Some(message));
+    assert_ne!(warning_id(&supervisor), first);
+    assert_eq!(std::fs::read(&other).unwrap(), invalid);
+    assert!(supervisor.udp_listener_running());
+    std::fs::write(&other, direct).unwrap();
+
+    // Refuse a real write, even on a system that can ignore read-only bits.
+    std::fs::write(&path, direct).unwrap();
+    let blocked = path.with_extension("txt.tmp");
+    std::fs::create_dir(&blocked).unwrap();
+    supervisor.set_eq_directory(Some(folders[0].clone()));
+    let message = warning(&supervisor).expect("a failed write needs a warning");
+    assert!(message.contains("write"));
+    assert!(!message.contains("UTF-8"));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), direct);
+    assert!(supervisor.udp_listener_running());
+    std::fs::remove_dir(&blocked).unwrap();
+    supervisor.set_eq_directory(Some(folders[0].clone()));
+    assert_eq!(warning(&supervisor), None);
+    assert_eq!(through_proxy(), [true, false]);
+
+    // A fresh start with readable settings still switches automatically.
+    supervisor.stop_proxy().await;
+    assert_eq!(through_proxy(), [false, false]);
+    supervisor.start_proxy().await.unwrap();
+    assert_eq!(warning(&supervisor), None);
     assert_eq!(through_proxy(), [true, false]);
 
     supervisor.set_eq_directory(Some(folders[1].clone()));
@@ -75,6 +127,12 @@ async fn eqhost_leads_to_the_proxy_only_in_its_folder_and_while_it_runs() {
         "[LoginServer]\r\n# new\r\nHost=direct.example:6001"
     );
     assert!(!folders[1].join("eqhost.txt.bak").exists());
+
+    std::fs::write(&path, invalid).unwrap();
+    supervisor.start_proxy().await.unwrap();
+    assert!(warning(&supervisor).is_some());
+    supervisor.stop_proxy().await;
+    assert_eq!(warning(&supervisor), None);
 
     // Windows can't delete the working directory.
     std::env::set_current_dir(std::env::temp_dir()).unwrap();

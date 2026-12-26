@@ -7,7 +7,7 @@ import { ModalEntrySchema, type ModalEntry, type ModalLevel } from "../ipc/schem
 import { useDesktopClient } from "./AppProviders";
 import { useRuntimeStore } from "../features/runtime/store";
 
-type QueuedModal = ModalEntry & { exitOnClose?: boolean };
+type QueuedModal = ModalEntry & { exitOnClose?: boolean; hostWarning?: boolean };
 
 /** In-app popups raised by the UI itself; ids count down so they never collide with backend ids. */
 let nextLocalId = -1;
@@ -36,6 +36,8 @@ export function SystemDialogs() {
   const [queue, setQueue] = useState<QueuedModal[]>([]);
   const wsState = useRuntimeStore((s) => s.runtime?.bootstrap.ws_state);
   const wsError = useRuntimeStore((s) => s.runtime?.bootstrap.ws_error);
+  const hostWarning = useRuntimeStore((s) => s.runtime?.bootstrap.eqhost_warning);
+  const hostWarningId = useRuntimeStore((s) => s.runtime?.bootstrap.eqhost_warning_id);
   const startupError = useRuntimeStore((s) => s.runtime?.bootstrap.startup_error);
   const connectionErrorShownRef = useRef(false);
   const startupErrorShownRef = useRef(false);
@@ -86,6 +88,15 @@ export function SystemDialogs() {
       showModal(localModal("Error", startupError, "error", true));
     }
   }, [startupError, showModal]);
+
+  // Drop a queued warning if the host file is fixed before the user sees it.
+  useEffect(() => {
+    const warning = hostWarning && localModal("Could not switch eqhost.txt to the proxy", hostWarning, "warning");
+    setQueue((current) => {
+      const rest = current.filter((entry) => !entry.hostWarning);
+      return warning ? [...rest, { ...warning, hostWarning: true }] : rest;
+    });
+  }, [hostWarning, hostWarningId]);
 
   const current = queue[0] ?? null;
 
