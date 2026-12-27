@@ -141,6 +141,10 @@ Before enabling `ENABLE_MACOS`, restrict the GitHub environment `macos-signing` 
 Only the release owner should be able to create these tags. Block updates
 and deletions. Review the tagged source and workflow pins before pushing.
 Signing runs automatically and publication still requires draft review.
+The release caller uses `secrets: inherit` to pass all available secrets to
+the pinned workflow. When changing the pin, check that only the job using
+`macos-signing` reads the Apple credentials.
+
 Set the following names on
 that environment. Do not put values into the repository or job logs.
 
