@@ -97,7 +97,7 @@ pub(crate) async fn launch(
             return Err("Proxy settings changed. Select the row again.".into());
         }
     }
-    let mut child = command(exe.path(), &root, &route)
+    let mut child = command(&exe, &root, &route)
         .spawn()
         .map_err(|_| "Could not start MA Client.")?;
     *last = Some(Instant::now());
