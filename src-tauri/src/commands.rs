@@ -627,6 +627,15 @@ pub async fn open_eq_folder(app: AppHandle, state: State<'_, AppState>) -> Resul
 }
 
 #[tauri::command]
+pub async fn launch_ma_login(
+    state: State<'_, AppState>,
+    target: proxy_core::ma_login::LoginTarget,
+    world: Option<runtime::ma_login::World>,
+) -> Result<(), String> {
+    crate::ma_login::launch(state, target, world).await
+}
+
+#[tauri::command]
 pub async fn launch_everquest(state: State<'_, AppState>) -> Result<(), String> {
     let (dir, launch_admin) = {
         let sup = state.supervisor.lock().await;

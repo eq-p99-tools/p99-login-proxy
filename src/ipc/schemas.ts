@@ -270,3 +270,12 @@ export function parseBootstrap(raw: unknown): BootstrapState {
 export function parseSsoAccounts(raw: unknown): SsoAccountsView {
   return SsoAccountsSchema.parse(raw);
 }
+
+/** Identify a roster row. The proxy resolves and authorizes it at launch time. */
+export type MaLoginTarget =
+  | { kind: "ssoAccount"; backend: string; account: string }
+  | { kind: "ssoCharacter"; backend: string; account: string; character: string }
+  | { kind: "localAccount"; account: string }
+  | { kind: "localCharacter"; account: string; character: string; server: string };
+
+export type MaWorld = "blue" | "green";

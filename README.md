@@ -59,6 +59,25 @@ On macOS, `proxyconfig.ini`, local CSVs, `github_auth.json`, and `proxy.log` liv
 `~/Library/Application Support/P99LoginProxy`. Copy `P99 Login Proxy.app` from the DMG
 into Applications before using in-app updates.
 
+## Open MA Client from the roster
+
+Start the login proxy on loopback and choose your EverQuest folder. Install MA
+Client with EQ Launcher or select its executable there. Double-click an account
+for character selection or a character to enter directly. Enter also works.
+Accept the first-use warning and choose Blue or Green if the row has no
+known world. A successful launch ignores further clicks for three seconds.
+
+Each launch opens a new process. Check your existing sessions before starting
+another one. A launch confirmation only means the program started. MA Client
+shows a refused login on its login screen. An older client may show the form
+while connecting.
+
+The proxy uses the existing `--online` option. The child receives the login
+name, the placeholder `proxy`, the local listener, world and optional character
+in its environment. Actual account passwords stay with the proxy or SSO
+backend. The proxy applies its usual account rules to standalone logins
+from the local client as well as combined logins. No backend update is needed.
+
 ## Login notes and popups
 
 SSO accounts and characters can carry notes (for example "kael factioned"). When an

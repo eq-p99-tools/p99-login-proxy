@@ -16,6 +16,7 @@ pub mod server_list {
 
 pub mod retry;
 pub mod session;
+pub mod standalone;
 
 pub use eq_network_login::{
     build_combined_ack_then_packet, build_login_accepted_combined, build_login_combined,

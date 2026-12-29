@@ -182,7 +182,11 @@ pub fn fire_sso_retry(
     session.note_suppressed_server_packet(server_seq_to_ack);
     session.note_injected_client_packet();
     let mut replay = original;
-    session.adjust_combined(&mut replay);
+    if crate::transport_opcode(&replay) == TransportOp::Packet as u16 {
+        session.adjust_client_packet(&mut replay, 0);
+    } else {
+        session.adjust_combined(&mut replay);
+    }
     retry.fired = true;
     messages.push(replay);
     Some(messages)

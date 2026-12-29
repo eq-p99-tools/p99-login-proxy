@@ -9,6 +9,8 @@ import type {
   EqSettingsView,
   LocalAccountInput,
   LocalCharacterInput,
+  MaLoginTarget,
+  MaWorld,
   LocalDataView,
   ModalEntry,
   LogSnapshot,
@@ -334,6 +336,8 @@ export class MockClient implements DesktopClient {
   async openEqFolder(): Promise<void> {}
 
   async launchEverquest(): Promise<void> {}
+
+  async launchMaLogin(_target: MaLoginTarget, _world?: MaWorld): Promise<void> {}
 
   async getChangelog(): Promise<string> {
     return "<h2>Changelog</h2><p>Mock build.</p>";

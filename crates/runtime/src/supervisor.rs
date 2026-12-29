@@ -78,7 +78,7 @@ pub struct AppSupervisor {
 
     sso_backend: String,
 
-    udp: Option<UdpProxyHandle>,
+    pub(crate) udp: Option<UdpProxyHandle>,
 
     ws: Option<WsHandle>,
 
