@@ -113,7 +113,7 @@ mod tests {
         )
         .await;
         assert_eq!((found, tries), ("found", 3));
-        assert_eq!(reported, vec!["no network"]);
+        assert_eq!(reported, vec!["no network".to_string()]);
     }
 
     #[test]

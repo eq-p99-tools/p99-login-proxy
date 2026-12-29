@@ -86,7 +86,11 @@ pub fn normalize_eq_directory(value: &str) -> Option<String> {
         trimmed
     };
     let path = unquoted.trim();
-    (!path.is_empty()).then(|| path.to_string())
+    if path.is_empty() {
+        None
+    } else {
+        Some(path.to_string())
+    }
 }
 
 /// Locate EverQuest using legacy v1 heuristics (configured override, beside the app, default paths).

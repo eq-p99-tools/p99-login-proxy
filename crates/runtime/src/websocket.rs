@@ -1076,9 +1076,10 @@ mod tests {
 
     #[tokio::test]
     async fn connect_failure_publishes_its_reason() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        drop(listener);
+        let addr = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.local_addr().unwrap()
+        };
         let (tx, mut rx) = tokio::sync::mpsc::channel(8);
         let cancel = CancellationToken::new();
         let handle = WsHandle::start(
