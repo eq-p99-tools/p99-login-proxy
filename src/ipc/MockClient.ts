@@ -27,7 +27,6 @@ const MOCK_BOOTSTRAP: BootstrapState = {
   ws_state: "disconnected",
   ws_error: null,
   upstream_error: null,
-  upstream_ready: false,
   startup_error: null,
   listen_address: "127.0.0.1",
   listen_port: 6998,

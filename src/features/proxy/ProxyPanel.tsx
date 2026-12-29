@@ -399,36 +399,13 @@ export function ProxyPanel() {
             <FormRow label="Proxy:">
               <ProxyStatusBadge lifecycle={lifecycle} />
             </FormRow>
-            <FormRow label="Login Server:">
-              <FormValue
-                tone={
-                  lifecycle === "running"
-                    ? bootstrap?.upstream_error
-                      ? "warning"
-                      : bootstrap?.upstream_ready
-                        ? "success"
-                        : "muted"
-                    : "muted"
-                }
-                title={
-                  bootstrap?.upstream_error
-                    ? `Can't reach the login server: ${bootstrap.upstream_error}`
-                    : lifecycle === "running"
-                      ? bootstrap?.upstream_ready
-                        ? "The login server's name resolved."
-                        : "Looking up the login server's name."
-                      : "Start the proxy to check the login server."
-                }
-              >
-                {lifecycle === "running"
-                  ? bootstrap?.upstream_error
-                    ? "Can't reach login server"
-                    : bootstrap?.upstream_ready
-                      ? "Reachable"
-                      : "Checking…"
-                  : "—"}
-              </FormValue>
-            </FormRow>
+            {bootstrap?.upstream_error ? (
+              <FormRow label="Login Server:">
+                <FormValue tone="warning" title={bootstrap.upstream_error}>
+                  Can't find the login server
+                </FormValue>
+              </FormRow>
+            ) : null}
             <FormRow label="EQ Config:">
               <EqConfigBadge
                 enabled={stats?.eq_config_enabled ?? false}

@@ -110,7 +110,7 @@ describe("ProxyPanel", () => {
     expect(await client.getLaunchAtLogin()).toBe(false);
   });
 
-  it("shows an unreachable login server and clears it once reachable", async () => {
+  it("shows an unreachable login server only while the lookup fails", async () => {
     const client = new MockClient();
     const running = await client.setProxyModeSelection("enabled_sso");
     const unreachable = {
@@ -127,14 +127,16 @@ describe("ProxyPanel", () => {
         <ProxyPanel />
       </AppProviders>,
     );
-    expect(await screen.findByText("Can't reach login server")).toBeTruthy();
+    expect(await screen.findByText("Can't find the login server")).toBeTruthy();
+    expect(screen.getByText("Login Server:")).toBeTruthy();
     act(() =>
       useRuntimeStore.getState().setRuntime({
         ...unreachable,
-        bootstrap: { ...unreachable.bootstrap, upstream_error: null, upstream_ready: true },
+        bootstrap: { ...unreachable.bootstrap, upstream_error: null },
       }),
     );
-    expect(await screen.findByText("Reachable")).toBeTruthy();
+    await waitFor(() => expect(screen.queryByText("Can't find the login server")).toBeNull());
+    expect(screen.queryByText("Login Server:")).toBeNull();
   });
 
   it("shows the last SSO connection error while disconnected", async () => {

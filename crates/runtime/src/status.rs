@@ -23,7 +23,6 @@ pub fn set_lifecycle(snapshot: &mut RuntimeSnapshot, lifecycle: ProxyLifecycle) 
     snapshot.proxy.lifecycle = lifecycle;
     if lifecycle != ProxyLifecycle::Running {
         snapshot.bootstrap.upstream_error = None;
-        snapshot.bootstrap.upstream_ready = false;
     }
 }
 
@@ -39,9 +38,7 @@ pub fn set_ws_error(snapshot: &mut RuntimeSnapshot, detail: Option<String>) {
 }
 
 pub fn set_upstream_error(snapshot: &mut RuntimeSnapshot, detail: Option<String>) {
-    let ready = detail.is_none();
     snapshot.bootstrap.upstream_error = detail;
-    snapshot.bootstrap.upstream_ready = ready;
 }
 
 #[cfg(test)]
@@ -67,12 +64,10 @@ mod tests {
         set_lifecycle(&mut snap, ProxyLifecycle::Running);
         set_upstream_error(&mut snap, Some("could not resolve upstream".into()));
         assert!(snap.bootstrap.upstream_error.is_some());
-        assert!(!snap.bootstrap.upstream_ready);
         set_upstream_error(&mut snap, None);
         assert!(snap.bootstrap.upstream_error.is_none());
-        assert!(snap.bootstrap.upstream_ready);
+        set_upstream_error(&mut snap, Some("could not resolve upstream".into()));
         set_lifecycle(&mut snap, ProxyLifecycle::Stopped);
         assert_eq!(snap.bootstrap.upstream_error, None);
-        assert!(!snap.bootstrap.upstream_ready);
     }
 }

@@ -204,7 +204,6 @@ async fn proxy_reports_unreachable_login_server_and_clears_it_on_success() {
         .clone()
         .unwrap();
     assert!(error.contains("login.invalid"), "{error}");
-    assert!(!snapshot_rx.borrow().bootstrap.upstream_ready);
     bad_handle.stop().await;
 
     let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
@@ -230,6 +229,5 @@ async fn proxy_reports_unreachable_login_server_and_clears_it_on_success() {
     })
     .await
     .expect("upstream error should clear once the login server resolves");
-    assert!(snapshot_rx.borrow().bootstrap.upstream_ready);
     good_handle.stop().await;
 }
