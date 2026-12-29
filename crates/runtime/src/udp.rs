@@ -9,6 +9,7 @@ use tracing::{error, info, warn};
 use crate::config::{ProxyLocalData, ProxyRuntimeConfig};
 use crate::events::{AppEvent, ProxyStatus};
 use crate::proxy::LoginProxyEngine;
+use crate::status::{set_upstream_error, SnapshotTx};
 use crate::upstream::{is_upstream_peer, resolve_upstream, until_ok};
 use crate::websocket::{LoginAuthResult, SsoClient};
 
@@ -30,6 +31,7 @@ impl UdpProxyHandle {
         local: ProxyLocalData,
         cancel: CancellationToken,
         event_tx: tokio::sync::mpsc::Sender<AppEvent>,
+        snapshot_tx: Option<SnapshotTx>,
         sso: Option<SsoClient>,
     ) -> Result<Self, String> {
         // EQ talks to `socket` on the configured (normally loopback) address. The login
@@ -58,7 +60,7 @@ impl UdpProxyHandle {
         let task = tokio::spawn(async move {
             let (upstream, upstream_socket) = tokio::select! {
                 _ = child.cancelled() => return,
-                found = find_upstream(&config, &socket) => found,
+                found = find_upstream(&config, &socket, snapshot_tx.as_ref()) => found,
             };
             info!(%upstream, "found the login server");
             let mut active_sso = sso;
@@ -238,15 +240,29 @@ fn login_notes_event(username: &str, auth: &LoginAuthResult) -> Option<AppEvent>
 /// Waits for the login server and then drops what EQ sent meanwhile. EQ repeats
 /// its current request, and older ones belong to logins it has given up. The
 /// server would answer only the oldest of them.
-async fn find_upstream(config: &ProxyRuntimeConfig, eq: &UdpSocket) -> (SocketAddr, UdpSocket) {
-    let found = until_ok(|| async {
-        let upstream = resolve_upstream(&config.upstream_host, config.upstream_port).await?;
-        let socket = bind_upstream(upstream)
-            .await
-            .map_err(|e| format!("bind upstream socket: {e}"))?;
-        Ok((upstream, socket))
-    })
+async fn find_upstream(
+    config: &ProxyRuntimeConfig,
+    eq: &UdpSocket,
+    snapshot_tx: Option<&SnapshotTx>,
+) -> (SocketAddr, UdpSocket) {
+    let found = until_ok(
+        || async {
+            let upstream = resolve_upstream(&config.upstream_host, config.upstream_port).await?;
+            let socket = bind_upstream(upstream)
+                .await
+                .map_err(|e| format!("bind upstream socket: {e}"))?;
+            Ok((upstream, socket))
+        },
+        |error| {
+            if let Some(tx) = snapshot_tx {
+                tx.send_modify(|snap| set_upstream_error(snap, Some(error.to_owned())));
+            }
+        },
+    )
     .await;
+    if let Some(tx) = snapshot_tx {
+        tx.send_modify(|snap| set_upstream_error(snap, None));
+    }
     let mut buf = [0; 2048];
     while eq.try_recv_from(&mut buf).is_ok() {}
     found
@@ -292,7 +308,7 @@ mod tests {
         send(b"older");
         send(b"old");
         socket.readable().await.unwrap();
-        find_upstream(&ProxyRuntimeConfig::loopback_test(5998, 0), &socket).await;
+        find_upstream(&ProxyRuntimeConfig::loopback_test(5998, 0), &socket, None).await;
         send(b"new");
         let mut buf = [0; 16];
         let (len, _) = socket.recv_from(&mut buf).await.unwrap();

@@ -2,9 +2,9 @@ use std::path::{Path, PathBuf};
 
 use proxy_core::accounts::LocalAccountStore;
 use proxy_core::{
-    config_file_path, list_sso_backend_options, load_config_file, save_config_file,
-    save_local_accounts, save_local_characters, try_load_local_data, ConfigFileV1, EqHostWriter,
-    ProxyMode,
+    config_file_path, list_sso_backend_options, load_config_file, normalize_eq_directory,
+    save_config_file, save_local_accounts, save_local_characters, try_load_local_data,
+    ConfigFileV1, EqHostWriter, ProxyMode,
 };
 use runtime::{LogLine, RuntimeSnapshot};
 use secrecy::{ExposeSecret, SecretString};
@@ -280,11 +280,14 @@ pub async fn save_app_config(
     file.dark_mode = config.dark_mode;
     file.theme_mode = config.theme_mode;
     file.prerelease_updates = config.prerelease_updates;
-    file.eq_directory = config.eq_directory.clone().filter(|s| !s.trim().is_empty());
+    file.eq_directory = config
+        .eq_directory
+        .as_deref()
+        .and_then(normalize_eq_directory);
     file.eq_directory_secondary = config
         .eq_directory_secondary
-        .clone()
-        .filter(|s| !s.trim().is_empty());
+        .as_deref()
+        .and_then(normalize_eq_directory);
     save_config_file(&path, &file).map_err(|e| e.to_string())?;
     {
         let mut sup = state.supervisor.lock().await;
@@ -490,11 +493,7 @@ pub async fn set_eq_directory(
     } else {
         ConfigFileV1::default()
     };
-    file.eq_directory = if path.trim().is_empty() {
-        None
-    } else {
-        Some(path.trim().to_string())
-    };
+    file.eq_directory = normalize_eq_directory(&path);
     save_config_file(&config_path, &file).map_err(|e| e.to_string())?;
     let eq_directory = file.eq_directory.map(PathBuf::from);
     let without_log = eq_directory
@@ -560,6 +559,15 @@ mod eq_directory_tests {
         ] {
             assert!(folder(other).unwrap_err().contains("eqgame.exe"));
         }
+    }
+
+    #[test]
+    fn pasted_quoted_folder_is_normalized() {
+        assert_eq!(
+            normalize_eq_directory("  \"C:\\Games\\EverQuest\"  "),
+            Some("C:\\Games\\EverQuest".to_string())
+        );
+        assert_eq!(normalize_eq_directory("   "), None);
     }
 }
 

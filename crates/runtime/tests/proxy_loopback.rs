@@ -30,6 +30,7 @@ async fn proxy_forwards_client_to_upstream_and_back() {
         cancel.child_token(),
         event_tx,
         None,
+        None,
     )
     .await
     .expect("start proxy");
@@ -79,6 +80,7 @@ async fn proxy_relays_session_handshake() {
         cancel.child_token(),
         event_tx,
         None,
+        None,
     )
     .await
     .expect("start proxy");
@@ -110,7 +112,7 @@ async fn only_the_login_server_is_heard() {
     let cancel = tokio_util::sync::CancellationToken::new();
     let (event_tx, _event_rx) = tokio::sync::mpsc::channel(8);
     let local = ProxyLocalData::default();
-    let handle = runtime::udp::UdpProxyHandle::start(config, local, cancel, event_tx, None)
+    let handle = runtime::udp::UdpProxyHandle::start(config, local, cancel, event_tx, None, None)
         .await
         .expect("start proxy");
 
@@ -156,6 +158,7 @@ async fn proxy_starts_and_stops_while_the_login_server_is_unreachable() {
         cancel.child_token(),
         event_tx,
         None,
+        None,
     )
     .await
     .expect("start proxy");
@@ -164,4 +167,69 @@ async fn proxy_starts_and_stops_while_the_login_server_is_unreachable() {
     timeout(Duration::from_secs(2), handle.stop())
         .await
         .expect("stopping must not wait for the login server");
+}
+
+#[tokio::test]
+async fn proxy_reports_unreachable_login_server_and_clears_it_on_success() {
+    let (snapshot_tx, snapshot_rx) = runtime::status::snapshot_channel();
+    let mut bad = ProxyRuntimeConfig::loopback_test(5998, 0);
+    bad.upstream_host = "login.invalid".into();
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let (event_tx, _event_rx) = tokio::sync::mpsc::channel(8);
+    let bad_handle = runtime::udp::UdpProxyHandle::start(
+        bad,
+        ProxyLocalData::default(),
+        cancel.child_token(),
+        event_tx,
+        Some(snapshot_tx.clone()),
+        None,
+    )
+    .await
+    .expect("start proxy");
+
+    timeout(Duration::from_secs(5), async {
+        loop {
+            if snapshot_rx.borrow().bootstrap.upstream_error.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("upstream failure should be shown");
+    let error = snapshot_rx
+        .borrow()
+        .bootstrap
+        .upstream_error
+        .clone()
+        .unwrap();
+    assert!(error.contains("login.invalid"), "{error}");
+    assert!(!snapshot_rx.borrow().bootstrap.upstream_ready);
+    bad_handle.stop().await;
+
+    let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let good = ProxyRuntimeConfig::loopback_test(server.local_addr().unwrap().port(), 0);
+    let (event_tx, _event_rx) = tokio::sync::mpsc::channel(8);
+    let good_handle = runtime::udp::UdpProxyHandle::start(
+        good,
+        ProxyLocalData::default(),
+        cancel.child_token(),
+        event_tx,
+        Some(snapshot_tx),
+        None,
+    )
+    .await
+    .expect("start proxy");
+    timeout(Duration::from_secs(5), async {
+        loop {
+            if snapshot_rx.borrow().bootstrap.upstream_error.is_none() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("upstream error should clear once the login server resolves");
+    assert!(snapshot_rx.borrow().bootstrap.upstream_ready);
+    good_handle.stop().await;
 }

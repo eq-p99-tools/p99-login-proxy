@@ -28,20 +28,29 @@ pub fn is_upstream_peer(peer: SocketAddr, upstream: SocketAddr) -> bool {
 }
 
 /// Repeats an attempt until it works. At sign-in and after sleep, the network can
-/// come up later than the proxy.
-pub(crate) async fn until_ok<T, F>(mut attempt: impl FnMut() -> F) -> T
+/// come up later than the proxy. *on_error* hears each new failure once.
+pub(crate) async fn until_ok<T, F>(
+    mut attempt: impl FnMut() -> F,
+    mut on_error: impl FnMut(&str),
+) -> T
 where
     F: Future<Output = Result<T, String>>,
 {
     let mut told = false;
+    let mut reported: Option<String> = None;
     loop {
         match attempt().await {
             Ok(value) => return value,
-            Err(error) if !told => {
-                warn!(%error, "login server not reachable yet, still trying");
-                told = true;
+            Err(error) => {
+                if reported.as_deref() != Some(error.as_str()) {
+                    if !told {
+                        warn!(%error, "login server not reachable yet, still trying");
+                        told = true;
+                    }
+                    on_error(&error);
+                    reported = Some(error);
+                }
             }
-            Err(_) => {}
         }
         tokio::time::sleep(RETRY).await;
     }
@@ -90,16 +99,21 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn tries_until_the_network_is_up() {
         let mut tries = 0;
-        let found = until_ok(|| {
-            tries += 1;
-            std::future::ready(if tries < 3 {
-                Err("no network".to_string())
-            } else {
-                Ok("found")
-            })
-        })
+        let mut reported = Vec::new();
+        let found = until_ok(
+            || {
+                tries += 1;
+                std::future::ready(if tries < 3 {
+                    Err("no network".to_string())
+                } else {
+                    Ok("found")
+                })
+            },
+            |error| reported.push(error.to_string()),
+        )
         .await;
         assert_eq!((found, tries), ("found", 3));
+        assert_eq!(reported, vec!["no network"]);
     }
 
     #[test]

@@ -1,0 +1,4 @@
+fixes:
+  - "When the login server's name can't be resolved yet, **Proxy** now says **Can't reach login server** under **Login Server** and changes back to **Reachable** once it resolves."
+  - "When the SSO connection fails, **SSO Service** now shows the reason, such as a refused connection or timeout, instead of only **Disconnected**."
+  - "An EverQuest folder pasted with Explorer's **Copy as path** quotes is now accepted."

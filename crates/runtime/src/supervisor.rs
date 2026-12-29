@@ -159,9 +159,16 @@ impl AppSupervisor {
                         .collect(),
                         ..ProxyRuntimeConfig::default()
                     };
-                    let eq_directory = file.eq_directory.as_ref().map(PathBuf::from);
-                    let eq_directory_secondary =
-                        file.eq_directory_secondary.as_ref().map(PathBuf::from);
+                    let eq_directory = file
+                        .eq_directory
+                        .as_deref()
+                        .and_then(proxy_core::normalize_eq_directory)
+                        .map(PathBuf::from);
+                    let eq_directory_secondary = file
+                        .eq_directory_secondary
+                        .as_deref()
+                        .and_then(proxy_core::normalize_eq_directory)
+                        .map(PathBuf::from);
                     (cfg, eq_directory, eq_directory_secondary)
                 }
             };
@@ -635,8 +642,9 @@ impl AppSupervisor {
                         set_ws_state(&mut snap, WsConnectionState::Connected)
                     }
 
-                    WsStateEvent::Disconnected => {
-                        set_ws_state(&mut snap, WsConnectionState::Disconnected)
+                    WsStateEvent::Disconnected { reason } => {
+                        set_ws_state(&mut snap, WsConnectionState::Disconnected);
+                        set_ws_error(&mut snap, reason);
                     }
 
                     WsStateEvent::AuthFailed { reason } => {
@@ -1025,6 +1033,7 @@ impl AppSupervisor {
             local,
             self.cancel.child_token(),
             self.event_tx.clone(),
+            Some(self.snapshot_tx.clone()),
             sso,
         )
         .await
