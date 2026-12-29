@@ -39,8 +39,9 @@ pub fn set_ws_error(snapshot: &mut RuntimeSnapshot, detail: Option<String>) {
 }
 
 pub fn set_upstream_error(snapshot: &mut RuntimeSnapshot, detail: Option<String>) {
+    let ready = detail.is_none();
     snapshot.bootstrap.upstream_error = detail;
-    snapshot.bootstrap.upstream_ready = detail.is_none();
+    snapshot.bootstrap.upstream_ready = ready;
 }
 
 #[cfg(test)]
