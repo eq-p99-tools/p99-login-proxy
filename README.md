@@ -68,8 +68,9 @@ Accept the first-use warning and choose Blue or Green if the row has no
 known world. A successful launch ignores further clicks for three seconds.
 
 Each launch opens a new process. Check your existing sessions before starting
-another one. A launch confirmation only means the program started. MA Client
-shows a refused login on its login screen. An older client may show the form
+another one. If MA Client exits with an error in the first three seconds, the
+roster shows its last diagnostic. A launch confirmation only means the program
+started. MA Client shows a refused login on its login screen. An older client may show the form
 while connecting.
 
 The proxy uses the existing `--online` option. The child receives the login

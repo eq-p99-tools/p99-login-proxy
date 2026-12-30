@@ -3,12 +3,13 @@ use crate::{ma_location, state::AppState};
 use proxy_core::ma_login::LoginTarget;
 use runtime::ma_login::{Route, World};
 use std::{
+    io::{self, Read},
     path::Path,
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
-use tokio::sync::Mutex;
+use tokio::sync::{oneshot, Mutex};
 
 static LAST_LAUNCH: Mutex<Option<Instant>> = Mutex::const_new(None);
 
@@ -21,9 +22,7 @@ fn command(exe: &Path, root: &Path, route: &Route) -> Command {
     if let Some(parent) = exe.parent() {
         cmd.current_dir(parent);
     }
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+    cmd.stdin(Stdio::null()).stdout(Stdio::null());
     // Never mix in another session's credentials, preset, script or login controls.
     for (key, _) in std::env::vars_os() {
         let name = key.to_string_lossy().to_ascii_uppercase();
@@ -97,20 +96,86 @@ pub(crate) async fn launch(
             return Err("Proxy settings changed. Select the row again.".into());
         }
     }
-    let mut child = command(&exe, &root, &route)
-        .spawn()
-        .map_err(|_| "Could not start MA Client.")?;
+    let child = start(command(&exe, &root, &route))?;
     *last = Some(Instant::now());
+    drop(last);
+    check_start(child).await
+}
+
+fn start(mut cmd: Command) -> Result<Child, String> {
+    cmd.stderr(Stdio::piped())
+        .spawn()
+        .map_err(|_| "Could not start MA Client.".into())
+}
+
+async fn check_start(mut child: Child) -> Result<(), String> {
+    let (send, receive) = oneshot::channel();
+    // Only the roster stops waiting. Drain stderr for the entire session, then reap the child.
     thread::spawn(move || {
-        let _ = child.wait();
+        let reason = child.stderr.take().and_then(|mut pipe| {
+            let mut tail = Vec::new();
+            let mut buf = [0; 4096];
+            loop {
+                let n = match pipe.read(&mut buf) {
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => n,
+                };
+                if send.is_closed() {
+                    let _ = io::copy(&mut pipe, &mut io::sink());
+                    return None;
+                }
+                tail.extend_from_slice(&buf[..n]);
+                tail.drain(..tail.len().saturating_sub(buf.len()));
+            }
+            String::from_utf8_lossy(&tail)
+                .trim()
+                .lines()
+                .next_back()
+                .map(str::to_owned)
+        });
+        if child.wait().is_ok_and(|status| !status.success()) {
+            let _ = send.send(reason.unwrap_or_else(|| "MA Client exited during startup.".into()));
+        }
     });
-    Ok(())
+    match tokio::time::timeout(Duration::from_secs(3), receive).await {
+        Ok(Ok(reason)) => Err(reason),
+        _ => Ok(()),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::ffi::OsStr;
+
+    #[tokio::test]
+    async fn early_exit_shows_only_the_last_diagnostic_and_only_on_failure() {
+        for code in [0, 1] {
+            #[cfg(windows)]
+            let mut cmd = Command::new("cmd.exe");
+            #[cfg(windows)]
+            cmd.args([
+                "/D",
+                "/C",
+                &format!("echo first 1>&2 & echo unknown preset 1>&2 & exit /b {code}"),
+            ]);
+            #[cfg(unix)]
+            let mut cmd = Command::new("sh");
+            #[cfg(unix)]
+            cmd.args([
+                "-c",
+                &format!("echo first >&2; echo unknown preset >&2; exit {code}"),
+            ]);
+            let child = start(cmd).unwrap();
+            let result = check_start(child).await;
+            if code == 0 {
+                assert_eq!(result, Ok(()));
+            } else {
+                assert_eq!(result.unwrap_err(), "unknown preset");
+            }
+        }
+    }
 
     #[test]
     fn launch_uses_only_the_existing_online_options_and_a_placeholder() {
