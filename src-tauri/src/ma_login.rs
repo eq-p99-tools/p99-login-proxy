@@ -3,7 +3,8 @@ use crate::{ma_location, state::AppState};
 use proxy_core::ma_login::LoginTarget;
 use runtime::ma_login::{Route, World};
 use std::{
-    io::{self, Read},
+    fs::File,
+    io::{Read, Seek, SeekFrom},
     path::Path,
     process::{Child, Command, Stdio},
     thread,
@@ -102,40 +103,41 @@ pub(crate) async fn launch(
     check_start(child).await
 }
 
-fn start(mut cmd: Command) -> Result<Child, String> {
-    cmd.stderr(Stdio::piped())
+fn start(mut cmd: Command) -> Result<(Child, File), String> {
+    // The client can outlive the proxy. An anonymous file stays writable until
+    // its last handle closes, even when the proxy exits first.
+    let diagnostics =
+        tempfile::tempfile().map_err(|_| "Cannot create MA Client diagnostic file.")?;
+    let writer = diagnostics
+        .try_clone()
+        .map_err(|_| "Cannot redirect MA Client errors.")?;
+    let child = cmd
+        .stderr(writer)
         .spawn()
-        .map_err(|_| "Could not start MA Client.".into())
+        .map_err(|_| "Could not start MA Client.")?;
+    Ok((child, diagnostics))
 }
 
-async fn check_start(mut child: Child) -> Result<(), String> {
+fn last_diagnostic(mut file: File) -> Option<String> {
+    let len = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(len.saturating_sub(4096))).ok()?;
+    let mut tail = Vec::new();
+    file.take(4096).read_to_end(&mut tail).ok()?;
+    String::from_utf8_lossy(&tail)
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.starts_with("note: run with `RUST_BACKTRACE=1`"))
+        .map(str::to_owned)
+}
+
+async fn check_start((mut child, diagnostics): (Child, File)) -> Result<(), String> {
     let (send, receive) = oneshot::channel();
-    // Only the roster stops waiting. Drain stderr for the entire session, then reap the child.
     thread::spawn(move || {
-        let reason = child.stderr.take().and_then(|mut pipe| {
-            let mut tail = Vec::new();
-            let mut buf = [0; 4096];
-            loop {
-                let n = match pipe.read(&mut buf) {
-                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => n,
-                };
-                if send.is_closed() {
-                    let _ = io::copy(&mut pipe, &mut io::sink());
-                    return None;
-                }
-                tail.extend_from_slice(&buf[..n]);
-                tail.drain(..tail.len().saturating_sub(buf.len()));
-            }
-            String::from_utf8_lossy(&tail)
-                .trim()
-                .lines()
-                .next_back()
-                .map(str::to_owned)
-        });
-        if child.wait().is_ok_and(|status| !status.success()) {
-            let _ = send.send(reason.unwrap_or_else(|| "MA Client exited during startup.".into()));
+        if child.wait().is_ok_and(|status| !status.success()) && !send.is_closed() {
+            let reason = last_diagnostic(diagnostics)
+                .unwrap_or_else(|| "MA Client exited during startup.".into());
+            let _ = send.send(reason);
         }
     });
     match tokio::time::timeout(Duration::from_secs(3), receive).await {
@@ -148,6 +150,47 @@ async fn check_start(mut child: Child) -> Result<(), String> {
 mod tests {
     use super::*;
     use std::ffi::OsStr;
+
+    #[test]
+    fn child_can_report_an_error_after_the_proxy_closes() {
+        use std::io::{self, Write};
+        const CHILD: &str = "MA_TEST_LATE_STDERR";
+        if std::env::var_os(CHILD).is_some() {
+            let mut go = [0];
+            io::stdin().read_exact(&mut go).unwrap();
+            eprintln!("late diagnostic");
+            return;
+        }
+
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.args([
+            "--nocapture",
+            "child_can_report_an_error_after_the_proxy_closes",
+        ])
+        .env(CHILD, "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null());
+        let (mut child, diagnostics) = start(cmd).unwrap();
+        // Close every parent-side stderr handle before permitting the write.
+        drop(diagnostics);
+        drop(child.stderr.take());
+        child.stdin.take().unwrap().write_all(b"x").unwrap();
+        assert!(child.wait().unwrap().success());
+    }
+
+    #[test]
+    fn panic_hint_does_not_hide_the_reason() {
+        use std::io::Write;
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(&[b'x'; 8192]).unwrap();
+        writeln!(file, "\nunknown preset").unwrap();
+        writeln!(
+            file,
+            "note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+        )
+        .unwrap();
+        assert_eq!(last_diagnostic(file).as_deref(), Some("unknown preset"));
+    }
 
     #[tokio::test]
     async fn early_exit_shows_only_the_last_diagnostic_and_only_on_failure() {

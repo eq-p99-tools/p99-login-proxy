@@ -69,9 +69,11 @@ known world. A successful launch ignores further clicks for three seconds.
 
 Each launch opens a new process. Check your existing sessions before starting
 another one. If MA Client exits with an error in the first three seconds, the
-roster shows its last diagnostic. A launch confirmation only means the program
-started. MA Client shows a refused login on its login screen. An older client may show the form
-while connecting.
+roster shows its last diagnostic, skipping Rust's backtrace hint. The client
+can still write diagnostics after the proxy closes. The temporary file is
+removed automatically when both programs release it. A launch confirmation
+only means the program started. MA Client shows a refused login on its login
+screen. An older client may show the form while connecting.
 
 The proxy uses the existing `--online` option. The child receives the login
 name, the placeholder `proxy`, the local listener, world and optional character
