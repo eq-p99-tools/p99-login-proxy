@@ -23,8 +23,8 @@ export function useMaLogin(client: DesktopClient, backend: string | undefined, s
       checking = false;
       if (stopped) return;
       setState((current) => {
-        if (!found) return { step: "unavailable" };
-        return current.step === "unavailable" ? { step: "idle" } : current;
+        if (found === (current.step !== "unavailable")) return current;
+        return { step: found ? "idle" : "unavailable" };
       });
     };
     void refresh();

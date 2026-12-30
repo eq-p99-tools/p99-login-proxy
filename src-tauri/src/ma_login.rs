@@ -20,10 +20,11 @@ fn too_soon(last: Option<Instant>, now: Instant) -> bool {
 
 fn command(exe: &Path, root: &Path, route: &Route) -> Command {
     let mut cmd = Command::new(exe);
-    if let Some(parent) = exe.parent() {
-        cmd.current_dir(parent);
-    }
-    cmd.stdin(Stdio::null()).stdout(Stdio::null());
+    // EQ Launcher finds a client that uses an installation by its working
+    // directory, and leaves the game files alone while one runs.
+    cmd.current_dir(root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null());
     // Never mix in another session's credentials, preset, script or login controls.
     for (key, _) in std::env::vars_os() {
         let name = key.to_string_lossy().to_ascii_uppercase();
@@ -34,8 +35,11 @@ fn command(exe: &Path, root: &Path, route: &Route) -> Command {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
+        // Leave the proxy's job, as the EverQuest launch does: a client that
+        // stays in it can end with the proxy.
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
+        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB);
     }
     #[cfg(unix)]
     {
@@ -231,6 +235,7 @@ mod tests {
             assert!(cmd
                 .get_args()
                 .eq(["--online", "--eq-dir", "Game folder"].map(OsStr::new)));
+            assert_eq!(cmd.get_current_dir(), Some(Path::new("Game folder")));
             let value = |name: &str| {
                 cmd.get_envs()
                     .find(|(key, _)| *key == OsStr::new(name))
