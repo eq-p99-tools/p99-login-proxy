@@ -126,7 +126,7 @@ export function DataTable<T>({
             onKeyDown={
               onSelect || onActivate
                 ? (e) => {
-                    if (e.target !== e.currentTarget) return;
+                    if (onActivate && e.target !== e.currentTarget) return;
                     if (e.key === "Enter" && onActivate) {
                       e.preventDefault();
                       if (!e.repeat) {

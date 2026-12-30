@@ -507,9 +507,10 @@ export function SsoPanel() {
     subTab === "tags" ||
     subTab === "local-accounts" ||
     subTab === "local-characters";
-  const supportsLogin =
+  const supportsLogin = login.available && (
     subTab === "local-accounts" || subTab === "local-characters" ||
-    (!accountsStale && (subTab === "accounts" || subTab === "characters"));
+    (status && !accountsStale && (subTab === "accounts" || subTab === "characters"))
+  );
 
   return (
     <section className="panel sso-panel">
@@ -687,7 +688,7 @@ export function SsoPanel() {
               rowKey={(r) => r.name}
               selectedKey={selectedLocalAccount}
               onSelect={(key) => setSelectedLocalAccount(key)}
-              onActivate={(r) => login.activate({ kind: "localAccount", account: r.name })}
+              onActivate={supportsLogin ? (r) => login.activate({ kind: "localAccount", account: r.name }) : undefined}
               sortKey={localAccountSortKey}
               sortAsc={localAccountSortAsc}
               onSort={(k) => toggleLocalAccountSort(k as LocalAccountSortKey)}
@@ -725,9 +726,9 @@ export function SsoPanel() {
               rowKey={(r) => r.rowKey}
               selectedKey={selectedLocalChar}
               onSelect={(key) => setSelectedLocalChar(key)}
-              onActivate={(r) => login.activate({
+              onActivate={supportsLogin ? (r) => login.activate({
                 kind: "localCharacter", account: r.account, character: r.name, server: r.server,
-              })}
+              }) : undefined}
               sortKey={localSortKey}
               sortAsc={localSortAsc}
               onSort={(k) => toggleLocalSort(k as LocalCharacterSortKey)}

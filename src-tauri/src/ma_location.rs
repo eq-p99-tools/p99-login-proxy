@@ -44,7 +44,19 @@ struct Asset {
     release: String,
 }
 
-pub(crate) fn resolve(root: &Path) -> Result<PathBuf, String> {
+// Use the same live lookup for the roster and the launch. A launcher change
+// can replace either the per-installation choice or the active release.
+pub(crate) async fn find(root: Option<PathBuf>) -> Option<(PathBuf, PathBuf)> {
+    let root = root.filter(|p| p.is_absolute())?;
+    tokio::task::spawn_blocking(move || {
+        let exe = resolve(&root).ok()?;
+        Some((root, exe))
+    })
+    .await
+    .ok()?
+}
+
+fn resolve(root: &Path) -> Result<PathBuf, &'static str> {
     #[cfg(windows)]
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
     #[cfg(target_os = "macos")]
@@ -54,7 +66,7 @@ pub(crate) fn resolve(root: &Path) -> Result<PathBuf, String> {
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .or_else(|| std::env::home_dir().map(|p| p.join(".config")));
-    resolve_in(root, &base.ok_or(INSTALL)?.join("eq-launcher")).map_err(String::from)
+    resolve_in(root, &base.ok_or(INSTALL)?.join("eq-launcher"))
 }
 
 // EQ Launcher keys clients.json by the canonical installation path.
@@ -126,6 +138,28 @@ mod tests {
             json!({"active":{"release":release}}).to_string(),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn installation_and_removal_are_visible_on_the_next_lookup() {
+        let (dir, game, prefs) = fixture();
+        let managed = prefs.join(format!(
+            "ma-client/ma-client-1.2.3{}",
+            std::env::consts::EXE_SUFFIX
+        ));
+        active(&prefs, "1.2.3");
+        assert_eq!(resolve_in(&game, &prefs), Err(INSTALL));
+        fs::write(&managed, b"client").unwrap();
+        assert_eq!(resolve_in(&game, &prefs), Ok(managed.clone()));
+        fs::remove_file(&managed).unwrap();
+        assert_eq!(resolve_in(&game, &prefs), Err(INSTALL));
+
+        let local = dir.path().join("local.exe");
+        select(&game, &prefs, &local);
+        fs::write(&local, b"client").unwrap();
+        assert_eq!(resolve_in(&game, &prefs), Ok(local.clone()));
+        fs::remove_file(local).unwrap();
+        assert_eq!(resolve_in(&game, &prefs), Err(INSTALL));
     }
 
     #[test]

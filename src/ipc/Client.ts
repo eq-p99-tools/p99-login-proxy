@@ -80,6 +80,7 @@ export interface DesktopClient {
   saveEqhostContents(contents: string): Promise<EqSettingsView>;
   openEqFolder(): Promise<void>;
   launchEverquest(): Promise<void>;
+  maClientAvailable(): Promise<boolean>;
   launchMaLogin(target: MaLoginTarget, world?: MaWorld): Promise<void>;
   getChangelog(): Promise<string>;
   fetchGithubChangelog(): Promise<string>;

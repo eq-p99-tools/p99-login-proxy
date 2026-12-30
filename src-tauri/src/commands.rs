@@ -627,6 +627,12 @@ pub async fn open_eq_folder(app: AppHandle, state: State<'_, AppState>) -> Resul
 }
 
 #[tauri::command]
+pub async fn ma_client_available(state: State<'_, AppState>) -> Result<bool, String> {
+    let root = state.supervisor.lock().await.eq_directory().cloned();
+    Ok(crate::ma_location::find(root).await.is_some())
+}
+
+#[tauri::command]
 pub async fn launch_ma_login(
     state: State<'_, AppState>,
     target: proxy_core::ma_login::LoginTarget,

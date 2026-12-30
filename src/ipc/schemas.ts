@@ -271,6 +271,8 @@ export function parseSsoAccounts(raw: unknown): SsoAccountsView {
   return SsoAccountsSchema.parse(raw);
 }
 
+export const MaClientAvailableSchema = z.boolean();
+
 /** Identify a roster row. The proxy resolves and authorizes it at launch time. */
 export type MaLoginTarget =
   | { kind: "ssoAccount"; backend: string; account: string }

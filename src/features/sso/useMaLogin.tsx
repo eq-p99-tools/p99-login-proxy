@@ -3,17 +3,39 @@ import { useEffect, useState } from "react";
 import { Button, ModalDialog } from "../../components";
 import type { DesktopClient, MaLoginTarget, MaWorld } from "../../ipc/Client";
 
-// Survive tab switches, but require consent again when the proxy restarts.
-const accepted = new WeakSet<DesktopClient>();
-
 type LoginState =
-  | { step: "idle" | "sending" | "sent" }
-  | { step: "warning" | "world"; target: MaLoginTarget }
+  | { step: "unavailable" | "idle" | "sending" | "sent" }
+  | { step: "world"; target: MaLoginTarget }
   | { step: "error"; message: string };
 
 export function useMaLogin(client: DesktopClient, backend: string | undefined, stale: boolean) {
-  const [state, setState] = useState<LoginState>({ step: "idle" });
+  const [state, setState] = useState<LoginState>({ step: "unavailable" });
   const reset = () => setState({ step: "idle" });
+
+  // Keep launcher disk access independent of roster refreshes and local editing.
+  useEffect(() => {
+    let stopped = false;
+    let checking = false;
+    const refresh = async () => {
+      if (checking) return;
+      checking = true;
+      const found = await client.maClientAvailable().catch(() => false);
+      checking = false;
+      if (stopped) return;
+      setState((current) => {
+        if (!found) return { step: "unavailable" };
+        return current.step === "unavailable" ? { step: "idle" } : current;
+      });
+    };
+    void refresh();
+    const id = window.setInterval(refresh, 5000);
+    window.addEventListener("focus", refresh);
+    return () => {
+      stopped = true;
+      window.clearInterval(id);
+      window.removeEventListener("focus", refresh);
+    };
+  }, [client]);
 
   useEffect(() => {
     if (state.step !== "sent") return;
@@ -26,20 +48,20 @@ export function useMaLogin(client: DesktopClient, backend: string | undefined, s
       setState({ step: "error", message: "Reconnect to SSO and choose a row from the current roster." });
       return;
     }
-    if (!accepted.has(client)) {
-      setState({ step: "warning", target });
-      return;
-    }
     setState({ step: "sending" });
+    const finish = (next: LoginState) =>
+      setState((current) => current.step === "sending" ? next : current);
     try {
       await client.launchMaLogin(target, world);
-      setState({ step: "sent" });
+      finish({ step: "sent" });
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
-      if (message === "choose-world" && !world) {
-        setState({ step: "world", target });
+      if (message === "ma-unavailable") {
+        finish({ step: "unavailable" });
+      } else if (message === "choose-world" && !world) {
+        finish({ step: "world", target });
       } else {
-        setState({ step: "error", message: message === "choose-world" ? "Server unavailable." : message });
+        finish({ step: "error", message: message === "choose-world" ? "Server unavailable." : message });
       }
     }
   }
@@ -49,30 +71,18 @@ export function useMaLogin(client: DesktopClient, backend: string | undefined, s
   }
 
   function dialog() {
-    if (state.step !== "warning" && state.step !== "world") return null;
+    if (state.step !== "world") return null;
     const { target } = state;
-    const warning = state.step === "warning";
     return (
       <ModalDialog
         open
-        title={warning ? "Use MA Client at your own risk" : "Choose a Project 1999 server"}
+        title="Choose a Project 1999 server"
         onClose={reset}
         footer={
           <>
             <Button variant="secondary" autoFocus onClick={reset}>Cancel</Button>
-            {warning ? (
-              <Button variant="danger" onClick={() => {
-                accepted.add(client);
-                void send(target);
-              }}>
-                Accept risk and log in
-              </Button>
-            ) : (
-              <>
-                <Button onClick={() => void send(target, "blue")}>Blue</Button>
-                <Button onClick={() => void send(target, "green")}>Green</Button>
-              </>
-            )}
+            <Button onClick={() => void send(target, "blue")}>Blue</Button>
+            <Button onClick={() => void send(target, "green")}>Green</Button>
           </>
         }
       >
@@ -82,19 +92,13 @@ export function useMaLogin(client: DesktopClient, backend: string | undefined, s
               ? `Enter the world as ${target.character} on account ${target.account}.`
               : `Open character selection for account ${target.account}.`}
           </p>
-          {warning ? (
-            <p>
-              MA Client is a third-party client. Do not assume it is safe. Using it may result in
-              account suspension or a permanent ban. You accept all risk. We are not responsible
-              for what happens to your accounts or characters.
-            </p>
-          ) : null}
         </div>
       </ModalDialog>
     );
   }
 
   return {
+    available: state.step !== "unavailable",
     activate,
     dialog: dialog(),
     error: state.step === "error" ? state.message : null,

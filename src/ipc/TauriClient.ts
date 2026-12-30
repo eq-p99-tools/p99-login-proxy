@@ -13,6 +13,7 @@ import {
   AppConfigSchema,
   EqSettingsSchema,
   LocalDataSchema,
+  MaClientAvailableSchema,
   ModalEntrySchema,
   LogSnapshotSchema,
   ProxySettingsSchema,
@@ -139,6 +140,10 @@ export class TauriClient implements DesktopClient {
 
   async launchEverquest(): Promise<void> {
     await invoke("launch_everquest");
+  }
+
+  async maClientAvailable(): Promise<boolean> {
+    return MaClientAvailableSchema.parse(await invoke("ma_client_available"));
   }
 
   async launchMaLogin(target: MaLoginTarget, world?: MaWorld): Promise<void> {

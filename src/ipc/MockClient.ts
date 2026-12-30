@@ -337,6 +337,10 @@ export class MockClient implements DesktopClient {
 
   async launchEverquest(): Promise<void> {}
 
+  async maClientAvailable(): Promise<boolean> {
+    return false;
+  }
+
   async launchMaLogin(_target: MaLoginTarget, _world?: MaWorld): Promise<void> {}
 
   async getChangelog(): Promise<string> {

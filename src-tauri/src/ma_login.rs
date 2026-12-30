@@ -79,17 +79,14 @@ pub(crate) async fn launch(
     }
     let (root, route) = {
         let sup = state.supervisor.lock().await;
-        let root = sup
-            .eq_directory()
-            .filter(|p| p.is_absolute())
-            .cloned()
-            .ok_or("Choose an EverQuest folder in proxy settings first.")?;
-        (root, sup.ma_route(target.clone(), world)?)
+        (
+            sup.eq_directory().cloned(),
+            sup.ma_route(target.clone(), world),
+        )
     };
-    let folder = root.clone();
-    let exe = tokio::task::spawn_blocking(move || ma_location::resolve(&folder))
-        .await
-        .map_err(|_| "Cannot locate MA Client.")??;
+    // A removal since the last refresh also takes precedence over a world prompt.
+    let (root, exe) = ma_location::find(root).await.ok_or("ma-unavailable")?;
+    let route = route?;
     // A roster refresh or listener restart can race disk access.
     {
         let sup = state.supervisor.lock().await;

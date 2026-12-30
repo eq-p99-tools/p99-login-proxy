@@ -62,10 +62,14 @@ into Applications before using in-app updates.
 ## Open MA Client from the roster
 
 Start the login proxy on loopback and choose your EverQuest folder. Install MA
-Client with EQ Launcher or select its executable there. Double-click an account
-for character selection or a character to enter directly. Enter also works.
-Accept the first-use warning and choose Blue or Green if the row has no
-known world. A successful launch ignores further clicks for three seconds.
+Client with EQ Launcher or select its executable there. The roster checks for
+the client when the window regains focus and every five seconds while the
+roster is open. If the client is missing, the rows keep their usual behavior.
+
+When the login hint appears, double-click an account for character selection
+or a character to enter directly. Enter also works. Choose Blue or Green if
+the row has no known world. A successful launch ignores further clicks for
+three seconds.
 
 Each launch opens a new process. Check your existing sessions before starting
 another one. If MA Client exits with an error in the first three seconds, the
