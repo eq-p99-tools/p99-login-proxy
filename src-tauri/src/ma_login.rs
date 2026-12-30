@@ -104,6 +104,16 @@ pub(crate) async fn launch(
     check_start(child).await
 }
 
+fn spawn_error(error: std::io::Error) -> String {
+    // Only the system message or error kind is safe to show. Custom error
+    // text can include the executable path or other launch details.
+    let reason = match error.raw_os_error() {
+        Some(code) => std::io::Error::from_raw_os_error(code),
+        None => std::io::Error::from(error.kind()),
+    };
+    format!("Could not start MA Client: {reason}")
+}
+
 fn start(mut cmd: Command) -> Result<(Child, File), String> {
     // The client can outlive the proxy. An anonymous file stays writable until
     // its last handle closes, even when the proxy exits first.
@@ -112,10 +122,7 @@ fn start(mut cmd: Command) -> Result<(Child, File), String> {
     let writer = diagnostics
         .try_clone()
         .map_err(|_| "Cannot redirect MA Client errors.")?;
-    let child = cmd
-        .stderr(writer)
-        .spawn()
-        .map_err(|_| "Could not start MA Client.")?;
+    let child = cmd.stderr(writer).spawn().map_err(spawn_error)?;
     Ok((child, diagnostics))
 }
 
@@ -151,6 +158,20 @@ async fn check_start((mut child, diagnostics): (Child, File)) -> Result<(), Stri
 mod tests {
     use super::*;
     use std::ffi::OsStr;
+
+    #[test]
+    fn spawn_failure_shows_the_system_reason_without_launch_details() {
+        use std::io::{Error, ErrorKind};
+        let denied = Error::from_raw_os_error(if cfg!(windows) { 5 } else { 13 });
+        let expected = format!("Could not start MA Client: {denied}");
+        assert_eq!(spawn_error(denied), expected);
+
+        let custom = Error::new(ErrorKind::PermissionDenied, "private launch details");
+        assert_eq!(
+            spawn_error(custom),
+            format!("Could not start MA Client: {}", ErrorKind::PermissionDenied)
+        );
+    }
 
     #[test]
     fn child_can_report_an_error_after_the_proxy_closes() {
