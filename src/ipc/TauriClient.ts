@@ -5,6 +5,8 @@ import type {
   DesktopClient,
   LocalAccountInput,
   LocalCharacterInput,
+  MaLoginTarget,
+  MaWorld,
   UpdateCheckResult,
 } from "./Client";
 import {
@@ -137,6 +139,10 @@ export class TauriClient implements DesktopClient {
 
   async launchEverquest(): Promise<void> {
     await invoke("launch_everquest");
+  }
+
+  async launchMaLogin(target: MaLoginTarget, world?: MaWorld): Promise<void> {
+    await invoke("launch_ma_login", world ? { target, world } : { target });
   }
 
   async getChangelog(): Promise<string> {

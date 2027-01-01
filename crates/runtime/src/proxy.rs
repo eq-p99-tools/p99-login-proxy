@@ -18,6 +18,9 @@ use crate::upstream::is_upstream_peer;
 use crate::websocket::SsoClient;
 
 pub struct LoginProxyEngine {
+    pub(crate) requests: crate::ma_login::Requests,
+    direct: bool,
+    delivery: Option<Delivery>,
     config: ProxyRuntimeConfig,
     local: ProxyLocalData,
     session: ProxySessionState,
@@ -42,6 +45,9 @@ impl LoginProxyEngine {
         sso: Option<SsoClient>,
     ) -> Self {
         Self {
+            requests: Default::default(),
+            direct: false,
+            delivery: None,
             config,
             local,
             session: ProxySessionState::default(),
@@ -102,6 +108,7 @@ impl LoginProxyEngine {
     }
 
     fn session_free(&mut self) {
+        self.delivery = None;
         self.session.reset();
         self.retry.clear();
     }
@@ -127,7 +134,31 @@ impl LoginProxyEngine {
         let now = Instant::now();
         if is_upstream_peer(from, upstream) {
             let packet = self.strip_wire_crc(data);
+            if transport_opcode(packet) == TransportOp::SessionDisconnect as u16 {
+                self.end_login();
+            }
+            if self
+                .delivery
+                .as_ref()
+                .is_some_and(|d| d.acknowledged(packet) || d.until <= now)
+            {
+                self.delivery = None;
+            }
             return self.handle_server_packet(packet, 0, packet.len());
+        }
+
+        let timeout = Duration::from_secs(self.config.idle_timeout_secs);
+        if self.direct && now.duration_since(self.last_recv) > timeout {
+            self.end_login();
+        }
+        if self.direct && self.client != Some(from) {
+            return ProxyActions::default();
+        }
+        if transport_opcode(data) == TransportOp::SessionRequest as u16 {
+            self.delivery = None;
+            self.direct |= self.requests.activity(now, timeout);
+        } else if self.in_session || self.direct {
+            self.requests.activity(now, timeout);
         }
 
         // Python always updates client_addr on every non-upstream datagram.
@@ -145,6 +176,13 @@ impl LoginProxyEngine {
         actions
     }
 
+    fn end_login(&mut self) {
+        self.direct = false;
+        self.in_session = false;
+        self.session_free();
+        self.requests.release();
+    }
+
     fn handle_client_packet(
         &mut self,
         data: &[u8],
@@ -157,20 +195,46 @@ impl LoginProxyEngine {
         let opcode = transport_opcode(&outbound);
         debug!(%from, len = data.len(), opcode = %opcode_name(opcode), "client packet");
 
+        if self.direct && opcode == TransportOp::Fragment as u16 {
+            actions.login_method = Some("ma_unsupported_framing".into());
+            return actions;
+        }
         if opcode == TransportOp::Combined as u16 {
             self.session.adjust_combined(&mut outbound);
             if let Some(login) = LoginPacket::parse(&outbound, self.config.des_key_iv) {
                 outbound = self.rewrite_client_login(outbound, &login, &mut actions);
             }
         } else if opcode == TransportOp::SessionDisconnect as u16 {
-            self.in_session = false;
-            self.session_free();
+            self.end_login();
             actions.client_disconnected = true;
             actions.connection_completed = true;
         } else if opcode == TransportOp::Ack as u16 {
             self.session.adjust_ack(&mut outbound, 0);
         } else if opcode == TransportOp::Packet as u16 {
             self.session.adjust_client_packet(&mut outbound, 0);
+            if outbound.len() >= 6
+                && protocol::login::app_opcode(&outbound[4..]) == protocol::AppOp::Login as u16
+            {
+                // MA sends a standalone reliable Login. Supply the codec's
+                // expected envelope internally, never send a synthetic ACK.
+                let login = protocol::build_combined(&[&protocol::build_ack(0), &outbound])
+                    .ok()
+                    .and_then(|buf| LoginPacket::parse(&buf, self.config.des_key_iv));
+                if let Some(login) = login.filter(|l| crate::ma_login::is_marker(l.password())) {
+                    if let Some(d) = &self.delivery {
+                        if d.until > now && d.input == outbound && d.peer == from {
+                            actions.send_upstream.push(d.output.clone());
+                            return actions;
+                        }
+                    }
+                    let rewritten =
+                        self.rewrite_client_login(outbound.clone(), &login, &mut actions);
+                    outbound = self.standalone(outbound, rewritten);
+                } else if self.direct {
+                    actions.login_method = Some("ma_request_expired".into());
+                    return actions;
+                }
+            }
         }
 
         self.last_recv = now;
@@ -191,21 +255,37 @@ impl LoginProxyEngine {
     ) {
         self.auth_in_flight = false;
         let username = pending.username.clone();
+        let from_ma = crate::ma_login::is_marker(pending.login.password());
         let mut outbound = pending.packet;
 
         if let Some(detail) = error {
             warn!(username = %username, %detail, "SSO login rejected");
             actions.login_method = Some("sso_rejected".into());
-            actions.send_upstream.push(outbound);
+            if !from_ma {
+                actions.send_upstream.push(outbound);
+            }
             return;
         }
 
         if let (Some(real_user), Some(enc)) = (real_user, encrypted) {
+            if from_ma && !real_user.eq_ignore_ascii_case(&username) {
+                actions.login_method = Some("sso_account_changed".into());
+                return;
+            }
             info!(username = %username, rewrite_as = %real_user, "SSO auth rewrite");
             match pending.login.splice_encrypted_credentials(&enc) {
                 Ok(buf) => {
-                    self.retry.arm(pending.original_packet);
-                    outbound = buf;
+                    // A one-shot handoff never contains usable fallback credentials.
+                    outbound = if !from_ma {
+                        self.retry.arm(pending.original_packet);
+                        buf
+                    } else if transport_opcode(&pending.original_packet)
+                        == TransportOp::Packet as u16
+                    {
+                        self.standalone(pending.original_packet, buf)
+                    } else {
+                        buf
+                    };
                     actions.login_method = Some("sso".into());
                     actions.login_proxied =
                         Some((username.clone(), real_user.clone(), "sso".into()));
@@ -217,8 +297,35 @@ impl LoginProxyEngine {
             }
         }
 
+        if from_ma && actions.login_proxied.is_none() {
+            return;
+        }
+        if from_ma && outbound.is_empty() {
+            actions.login_proxied = None;
+            actions.login_method = Some("ma_rewrite_failed".into());
+            return;
+        }
         actions.sso_username = Some(username);
         actions.send_upstream.push(outbound);
+    }
+
+    fn standalone(&mut self, input: Vec<u8>, rewritten: Vec<u8>) -> Vec<u8> {
+        let parts = protocol::combined::split_combined(&rewritten);
+        let [_, packet] = parts.as_slice() else {
+            return Vec::new();
+        };
+        if transport_opcode(packet) != TransportOp::Packet as u16 {
+            return Vec::new();
+        }
+        if let Some(peer) = self.client.filter(|_| self.in_session && self.direct) {
+            self.delivery = Some(Delivery {
+                peer,
+                input,
+                output: packet.clone(),
+                until: Instant::now() + Duration::from_secs(15),
+            });
+        }
+        packet.clone()
     }
 
     fn rewrite_client_login(
@@ -245,6 +352,19 @@ impl LoginProxyEngine {
             characters: &self.local.characters,
             cached_names: &cache,
         };
+        let from_ma = crate::ma_login::is_marker(login.password());
+        if from_ma {
+            self.retry.clear();
+            let backend = self.sso.as_ref().map_or("", SsoClient::backend_name);
+            if !self.client.is_some_and(|addr| addr.ip().is_loopback())
+                || !self
+                    .requests
+                    .accept(login.password(), login.username(), backend, &router)
+            {
+                actions.login_method = Some("ma_request_expired".into());
+                return Vec::new();
+            }
+        }
         let decision = router.decide(login.username(), login.password(), None);
         info!(
             username = %login.username(),
@@ -293,6 +413,11 @@ impl LoginProxyEngine {
                     Ok(buf) => buf,
                     Err(e) => {
                         warn!("credential rewrite failed: {e}");
+                        if from_ma {
+                            actions.login_proxied = None;
+                            actions.login_method = Some("ma_rewrite_failed".into());
+                            return Vec::new();
+                        }
                         packet
                     }
                 }
@@ -329,6 +454,14 @@ impl LoginProxyEngine {
 
         match opcode {
             x if x == TransportOp::SessionResponse as u16 => {
+                if self.direct
+                    && !parse_session_response(data).is_ok_and(|r| {
+                        r.encode_pass1 == 0 && r.encode_pass2 == 0 && r.crc_bytes <= 4
+                    })
+                {
+                    actions.login_method = Some("ma_unsupported_framing".into());
+                    return actions;
+                }
                 if let Ok(response) = parse_session_response(data) {
                     self.crc_bytes = response.crc_bytes;
                     self.crc_key = response.encode_key;
@@ -395,6 +528,35 @@ impl LoginProxyEngine {
             }
         }
         actions
+    }
+}
+
+// Reliable UDP may repeat the same datagram. Only resend its existing
+// rewrite until acknowledged. Never rerun SSO or consume the marker twice.
+struct Delivery {
+    peer: SocketAddr,
+    input: Vec<u8>,
+    output: Vec<u8>,
+    until: Instant,
+}
+
+impl Delivery {
+    fn acknowledged(&self, data: &[u8]) -> bool {
+        let seq = protocol::get_sequence(&self.output, 0);
+        let ack = |p: &[u8]| {
+            let delta = protocol::get_sequence(p, 0).wrapping_sub(seq);
+            p.len() >= 4
+                && match transport_opcode(p) {
+                    x if x == TransportOp::Ack as u16 => delta < 0x8000,
+                    x if x == TransportOp::OutOfOrder as u16 => delta == 0,
+                    _ => false,
+                }
+        };
+        ack(data)
+            || (transport_opcode(data) == TransportOp::Combined as u16
+                && protocol::combined::split_combined(data)
+                    .iter()
+                    .any(|p| ack(p)))
     }
 }
 
