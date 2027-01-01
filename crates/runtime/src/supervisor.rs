@@ -159,9 +159,16 @@ impl AppSupervisor {
                         .collect(),
                         ..ProxyRuntimeConfig::default()
                     };
-                    let eq_directory = file.eq_directory.as_ref().map(PathBuf::from);
-                    let eq_directory_secondary =
-                        file.eq_directory_secondary.as_ref().map(PathBuf::from);
+                    let eq_directory = file
+                        .eq_directory
+                        .as_deref()
+                        .and_then(proxy_core::normalize_eq_directory)
+                        .map(PathBuf::from);
+                    let eq_directory_secondary = file
+                        .eq_directory_secondary
+                        .as_deref()
+                        .and_then(proxy_core::normalize_eq_directory)
+                        .map(PathBuf::from);
                     (cfg, eq_directory, eq_directory_secondary)
                 }
             };
@@ -584,11 +591,10 @@ impl AppSupervisor {
 
     /// Re-read the SSO token flag from secrets and push it into the runtime snapshot.
     pub fn sync_bootstrap_token_flag(&self) {
-        let mut snap = self.snapshot_tx.borrow().clone();
+        let has_token = self.secrets.has_token(&self.sso_backend);
 
-        snap.bootstrap.has_token = self.secrets.has_token(&self.sso_backend);
-
-        let _ = self.snapshot_tx.send(snap);
+        self.snapshot_tx
+            .send_modify(|snap| snap.bootstrap.has_token = has_token);
     }
 
     async fn restart_ws(&mut self) {
@@ -624,35 +630,28 @@ impl AppSupervisor {
 
         self.join_set.spawn(async move {
             while let Some(ev) = rx.recv().await {
-                let mut snap = snapshot_tx.borrow().clone();
-
-                match ev {
-                    WsStateEvent::Connecting => {
-                        set_ws_state(&mut snap, WsConnectionState::Connecting)
-                    }
-
-                    WsStateEvent::Connected { .. } => {
-                        set_ws_state(&mut snap, WsConnectionState::Connected)
-                    }
-
-                    WsStateEvent::Disconnected => {
-                        set_ws_state(&mut snap, WsConnectionState::Disconnected)
-                    }
-
-                    WsStateEvent::AuthFailed { reason } => {
-                        set_ws_state(&mut snap, WsConnectionState::AuthFailed);
-
-                        set_ws_error(&mut snap, Some(reason));
-                    }
-
-                    WsStateEvent::Parked => set_ws_state(&mut snap, WsConnectionState::Parked),
-                    WsStateEvent::ShowModal(modal) => {
-                        let _ = modal_tx.send(AppEvent::ShowModal { modal }).await;
-                        continue;
-                    }
+                if let WsStateEvent::ShowModal(modal) = ev {
+                    let _ = modal_tx.send(AppEvent::ShowModal { modal }).await;
+                    continue;
                 }
-
-                let _ = snapshot_tx.send(snap);
+                // The login server lookup writes here too. Change the value
+                // in place, so that neither overwrites the other.
+                snapshot_tx.send_modify(|snap| match ev {
+                    WsStateEvent::Connecting => set_ws_state(snap, WsConnectionState::Connecting),
+                    WsStateEvent::Connected { .. } => {
+                        set_ws_state(snap, WsConnectionState::Connected)
+                    }
+                    WsStateEvent::Disconnected { reason } => {
+                        set_ws_state(snap, WsConnectionState::Disconnected);
+                        set_ws_error(snap, reason);
+                    }
+                    WsStateEvent::AuthFailed { reason } => {
+                        set_ws_state(snap, WsConnectionState::AuthFailed);
+                        set_ws_error(snap, Some(reason));
+                    }
+                    WsStateEvent::Parked => set_ws_state(snap, WsConnectionState::Parked),
+                    WsStateEvent::ShowModal(_) => {}
+                });
             }
         });
 
@@ -797,27 +796,27 @@ impl AppSupervisor {
             eq_status.eqhost_proxy_enabled,
             eq_status.eqclient_log_enabled,
         );
-        let mut snap = self.snapshot_tx.borrow().clone();
-        if let Some(state) = lifecycle {
-            set_lifecycle(&mut snap, state);
-        }
-        if let Some(addr) = listen_addr {
-            snap.bootstrap.listen_address = addr.ip().to_string();
-            snap.bootstrap.listen_port = addr.port();
-            snap.proxy.listen_address = addr.to_string();
-        }
-        if snap.bootstrap.proxy_lifecycle != ProxyLifecycle::Running
-            || self.eq_directory.is_none()
-            || eq_status.eqhost_proxy_enabled
-        {
-            snap.bootstrap.eqhost_warning = None;
-        }
-        snap.stats = self.stats.snapshot(
-            &snap.bootstrap.listen_address,
-            snap.bootstrap.listen_port,
-            snap.proxy.client_connected,
-        );
-        let _ = self.snapshot_tx.send(snap);
+        self.snapshot_tx.send_modify(|snap| {
+            if let Some(state) = lifecycle {
+                set_lifecycle(snap, state);
+            }
+            if let Some(addr) = listen_addr {
+                snap.bootstrap.listen_address = addr.ip().to_string();
+                snap.bootstrap.listen_port = addr.port();
+                snap.proxy.listen_address = addr.to_string();
+            }
+            if snap.bootstrap.proxy_lifecycle != ProxyLifecycle::Running
+                || self.eq_directory.is_none()
+                || eq_status.eqhost_proxy_enabled
+            {
+                snap.bootstrap.eqhost_warning = None;
+            }
+            snap.stats = self.stats.snapshot(
+                &snap.bootstrap.listen_address,
+                snap.bootstrap.listen_port,
+                snap.proxy.client_connected,
+            );
+        });
     }
 
     pub fn touch_snapshot(&self) {
@@ -825,9 +824,8 @@ impl AppSupervisor {
     }
 
     fn set_startup_error(&self, error: Option<String>) {
-        let mut snapshot = self.snapshot_tx.borrow().clone();
-        snapshot.bootstrap.startup_error = error;
-        let _ = self.snapshot_tx.send(snapshot);
+        self.snapshot_tx
+            .send_modify(|snap| snap.bootstrap.startup_error = error);
     }
 
     /// Parity with Python `eq_config.enable_proxy()` on startup / mode change.
@@ -992,11 +990,8 @@ impl AppSupervisor {
                 udp.update_sso_client(None);
             }
 
-            let mut snap = self.snapshot_tx.borrow().clone();
-
-            set_ws_state(&mut snap, WsConnectionState::Disconnected);
-
-            let _ = self.snapshot_tx.send(snap);
+            self.snapshot_tx
+                .send_modify(|snap| set_ws_state(snap, WsConnectionState::Disconnected));
         }
     }
 
@@ -1025,6 +1020,7 @@ impl AppSupervisor {
             local,
             self.cancel.child_token(),
             self.event_tx.clone(),
+            Some(self.snapshot_tx.clone()),
             sso,
         )
         .await

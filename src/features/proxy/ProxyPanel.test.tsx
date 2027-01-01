@@ -1,10 +1,11 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { AppProviders } from "../../app/AppProviders";
 import { AppShell } from "../../app/AppShell";
 import { ProxyPanel } from "./ProxyPanel";
 import { MockClient } from "../../ipc/MockClient";
+import { useRuntimeStore } from "../runtime/store";
 
 afterEach(() => cleanup());
 
@@ -107,6 +108,63 @@ describe("ProxyPanel", () => {
     fireEvent.click(checkbox);
     await waitFor(() => expect(checkbox.checked).toBe(false));
     expect(await client.getLaunchAtLogin()).toBe(false);
+  });
+
+  it("shows an unreachable login server only while the lookup fails", async () => {
+    const client = new MockClient();
+    const running = await client.setProxyModeSelection("enabled_sso");
+    const unreachable = {
+      ...running,
+      bootstrap: {
+        ...running.bootstrap,
+        proxy_lifecycle: "running" as const,
+        upstream_error: "could not resolve upstream login.eqemulator.net:5998",
+      },
+    };
+    vi.spyOn(client, "getRuntimeState").mockResolvedValue(unreachable);
+    render(
+      <AppProviders client={client}>
+        <ProxyPanel />
+      </AppProviders>,
+    );
+    expect(await screen.findByText("Can't find the login server")).toBeTruthy();
+    expect(screen.getByText("Login Server:")).toBeTruthy();
+    act(() =>
+      useRuntimeStore.getState().setRuntime({
+        ...unreachable,
+        bootstrap: { ...unreachable.bootstrap, upstream_error: null },
+      }),
+    );
+    await waitFor(() => expect(screen.queryByText("Can't find the login server")).toBeNull());
+    expect(screen.queryByText("Login Server:")).toBeNull();
+  });
+
+  it("shows the last SSO connection error while disconnected", async () => {
+    const client = new MockClient();
+    await client.setSsoToken("token");
+    const state = await client.getRuntimeState();
+    const failed = {
+      ...state,
+      bootstrap: {
+        ...state.bootstrap,
+        ws_state: "disconnected" as const,
+        ws_error: "connection refused",
+      },
+    };
+    vi.spyOn(client, "getRuntimeState").mockResolvedValue(failed);
+    render(
+      <AppProviders client={client}>
+        <ProxyPanel />
+      </AppProviders>,
+    );
+    expect(await screen.findByText("Disconnected: connection refused")).toBeTruthy();
+    act(() =>
+      useRuntimeStore.getState().setRuntime({
+        ...failed,
+        bootstrap: { ...failed.bootstrap, ws_state: "connected" as const, ws_error: null },
+      }),
+    );
+    expect(await screen.findByText("Connected (Live)")).toBeTruthy();
   });
 
   it("shows SSO accounts summary from account tree", async () => {

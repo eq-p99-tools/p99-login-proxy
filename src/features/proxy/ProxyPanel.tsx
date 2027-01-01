@@ -49,8 +49,10 @@ function wsStateLabel(state: string, detail?: string | null): string {
     }
     case "parked":
       return "Parked";
-    default:
-      return "Disconnected";
+    default: {
+      const text = detail ? `Disconnected: ${detail}` : "Disconnected";
+      return text.length <= 60 ? text : `${text.slice(0, 57)}...`;
+    }
   }
 }
 
@@ -72,6 +74,7 @@ function ssoServiceStatus(
 function ssoServiceTone(
   status: Awaited<ReturnType<DesktopClient["getSsoStatus"]>> | null,
   wsState: string | undefined,
+  wsError: string | null | undefined,
   hasToken: boolean,
 ): "default" | "success" | "warning" | "error" | "muted" {
   if (!hasToken) {
@@ -84,6 +87,8 @@ function ssoServiceTone(
       return "warning";
     case "auth_failed":
       return "error";
+    case "disconnected":
+      return (wsError ?? status?.ws_error) ? "warning" : "muted";
     default:
       return "muted";
   }
@@ -394,6 +399,13 @@ export function ProxyPanel() {
             <FormRow label="Proxy:">
               <ProxyStatusBadge lifecycle={lifecycle} />
             </FormRow>
+            {bootstrap?.upstream_error ? (
+              <FormRow label="Login Server:">
+                <FormValue tone="warning" title={bootstrap.upstream_error}>
+                  Can't find the login server
+                </FormValue>
+              </FormRow>
+            ) : null}
             <FormRow label="EQ Config:">
               <EqConfigBadge
                 enabled={stats?.eq_config_enabled ?? false}
@@ -584,10 +596,9 @@ export function ProxyPanel() {
           <FormLayout spacing="cache" className="cache-info">
             <FormRow label="SSO Service:">
               <FormValue
-                tone={ssoServiceTone(ssoStatus, wsState, hasToken)}
+                tone={ssoServiceTone(ssoStatus, wsState, wsError, hasToken)}
                 title={
-                  ((wsState ?? ssoStatus?.ws_state) === "auth_failed" &&
-                    (wsError ?? ssoStatus?.ws_error)) ||
+                  (wsError ?? ssoStatus?.ws_error) ||
                   "WebSocket connection status for real-time account updates"
                 }
               >

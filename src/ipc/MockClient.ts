@@ -26,6 +26,7 @@ const MOCK_BOOTSTRAP: BootstrapState = {
   proxy_lifecycle: "stopped",
   ws_state: "disconnected",
   ws_error: null,
+  upstream_error: null,
   startup_error: null,
   listen_address: "127.0.0.1",
   listen_port: 6998,

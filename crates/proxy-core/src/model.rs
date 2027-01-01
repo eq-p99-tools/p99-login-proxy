@@ -29,9 +29,12 @@ pub struct BootstrapState {
     pub has_token: bool,
     pub proxy_lifecycle: ProxyLifecycle,
     pub ws_state: WsConnectionState,
-    /// Detail message for the last WS auth failure (Python auth-failed detail).
+    /// Detail message for the last WS auth or connect failure.
     #[serde(default)]
     pub ws_error: Option<String>,
+    /// Why the login server could not be resolved yet; cleared once it resolves.
+    #[serde(default)]
+    pub upstream_error: Option<String>,
     /// Fatal startup error retained until the next successful start so the UI
     /// can retrieve it even if the original event preceded listener setup.
     #[serde(default)]
@@ -55,6 +58,7 @@ impl Default for BootstrapState {
             proxy_lifecycle: ProxyLifecycle::Stopped,
             ws_state: WsConnectionState::Disconnected,
             ws_error: None,
+            upstream_error: None,
             startup_error: None,
             eqhost_warning: None,
             eqhost_warning_id: 0,

@@ -561,7 +561,9 @@ pub enum WsStateEvent {
     Connected {
         account_count: usize,
     },
-    Disconnected,
+    Disconnected {
+        reason: Option<String>,
+    },
     AuthFailed {
         reason: String,
     },
@@ -728,7 +730,12 @@ async fn run_ws_loop(
             Ok(Err(e)) => {
                 warn!("WS connect failed: {e}");
                 client.inner.connected.store(false, Ordering::Relaxed);
-                notify_state(&on_state, WsStateEvent::Disconnected);
+                notify_state(
+                    &on_state,
+                    WsStateEvent::Disconnected {
+                        reason: Some(format!("Could not connect to SSO server: {e}")),
+                    },
+                );
             }
             Err(_) => {
                 warn!(
@@ -737,7 +744,15 @@ async fn run_ws_loop(
                     "WS connect timed out"
                 );
                 client.inner.connected.store(false, Ordering::Relaxed);
-                notify_state(&on_state, WsStateEvent::Disconnected);
+                notify_state(
+                    &on_state,
+                    WsStateEvent::Disconnected {
+                        reason: Some(format!(
+                            "Connection to SSO server timed out after {} seconds",
+                            CONNECT_TIMEOUT.as_secs()
+                        )),
+                    },
+                );
             }
         }
 
@@ -811,7 +826,7 @@ async fn teardown(
         *client.cache().write().await = AccountCache::default();
     }
     if notify_disconnected {
-        notify_state(on_state, WsStateEvent::Disconnected);
+        notify_state(on_state, WsStateEvent::Disconnected { reason: None });
     }
 }
 
@@ -1058,6 +1073,48 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn connect_failure_publishes_its_reason() {
+        let addr = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.local_addr().unwrap()
+        };
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        let cancel = CancellationToken::new();
+        let handle = WsHandle::start(
+            SsoClientConfig {
+                api_url: format!("http://{addr}"),
+                backend_name: "test".into(),
+                client_version: "1".into(),
+                verify_tls: true,
+                ca_bundle: proxy_core::SsoCaBundleMode::System,
+                timeout_secs: 5,
+                client_settings: json!({}),
+            },
+            SecretString::from("token"),
+            cancel.child_token(),
+            Some(tx),
+        );
+        let reason = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match rx.recv().await {
+                    Some(WsStateEvent::Disconnected {
+                        reason: Some(reason),
+                    }) => break reason,
+                    Some(_) => {}
+                    None => panic!("state channel closed"),
+                }
+            }
+        })
+        .await
+        .expect("connect failure should publish a disconnect reason");
+        assert!(
+            reason.contains("Could not connect to SSO server"),
+            "{reason}"
+        );
+        handle.stop().await;
+    }
 
     #[test]
     fn server_modal_normalizes_level_title_and_placement() {

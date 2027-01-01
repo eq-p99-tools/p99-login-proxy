@@ -45,6 +45,9 @@ The native app matches the Python PySide6 reference for user-visible behavior:
 | Alias that is another local account's name | Accepted; a login with that name could use the wrong account | Refused with a message; in a file that already has one, skipped with a warning |
 | SSO account cache on disconnect | Cleared on every WebSocket disconnect | Cleared only on terminal server rejection (4000–4099 / auth failure); ordinary disconnect keeps stale cache for UI until reconnect |
 | SSO connection that dies silently | Kept until sending fails | After 45 seconds of silence the backend gets a WebSocket ping frame; without an answer within 15 seconds the proxy connects again |
+| Login server lookup status | Badge shows Running while lookup is still failing | **Login Server** shows **Can't find the login server** with the reason tooltip only while the name fails to resolve |
+| SSO connection failure reason | Shows only Disconnected | **SSO Service** shows the last connect or auth error |
+| Pasted EQ folder path | Trims whitespace | Also accepts surrounding quotes from Explorer's **Copy as path** |
 | Bad-password classifier DES key | LoginAccepted classifier uses the default zero key; login rewrite uses configured key | Same behavior for wire compatibility |
 
 ## Wire compatibility

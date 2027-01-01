@@ -374,8 +374,16 @@ impl ValidatedConfig {
             sso_backend: file.sso_backend.clone(),
             sso_verify_tls: file.sso_verify_tls,
             sso_ca_bundle,
-            eq_directory: file.eq_directory.as_ref().map(PathBuf::from),
-            eq_directory_secondary: file.eq_directory_secondary.as_ref().map(PathBuf::from),
+            eq_directory: file
+                .eq_directory
+                .as_deref()
+                .and_then(crate::eq_config::normalize_eq_directory)
+                .map(PathBuf::from),
+            eq_directory_secondary: file
+                .eq_directory_secondary
+                .as_deref()
+                .and_then(crate::eq_config::normalize_eq_directory)
+                .map(PathBuf::from),
             encryption_key: file.encryption_key,
             encryption_iv: file.encryption_iv,
             upstream_host,

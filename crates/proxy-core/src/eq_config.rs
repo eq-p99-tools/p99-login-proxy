@@ -72,9 +72,30 @@ fn launch_neighbor_directories(cwd: Option<&Path>, appimage: Option<&Path>) -> V
     dirs
 }
 
+/// Trim blank space and one matching pair of surrounding quotes, as Explorer's
+/// "Copy as path" adds. `None` for an empty path.
+pub fn normalize_eq_directory(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    let bytes = trimmed.as_bytes();
+    let unquoted = if bytes.len() >= 2
+        && ((bytes[0] == b'"' && bytes[bytes.len() - 1] == b'"')
+            || (bytes[0] == b'\'' && bytes[bytes.len() - 1] == b'\''))
+    {
+        &trimmed[1..trimmed.len() - 1]
+    } else {
+        trimmed
+    };
+    let path = unquoted.trim();
+    if path.is_empty() {
+        None
+    } else {
+        Some(path.to_string())
+    }
+}
+
 /// Locate EverQuest using legacy v1 heuristics (configured override, beside the app, default paths).
 pub fn find_eq_directory(configured: Option<&str>) -> Option<PathBuf> {
-    if let Some(dir) = configured.filter(|value| !value.trim().is_empty()) {
+    if let Some(dir) = configured.and_then(normalize_eq_directory) {
         let path = PathBuf::from(dir);
         if is_valid_eq_directory(&path) {
             return Some(path);
@@ -159,12 +180,12 @@ pub fn discover_and_persist_eq_directory(
     file: &mut crate::config::ConfigFileV1,
     config_path: &Path,
 ) -> Option<PathBuf> {
-    if file
+    if let Some(dir) = file
         .eq_directory
-        .as_ref()
-        .is_some_and(|value| !value.trim().is_empty())
+        .as_deref()
+        .and_then(normalize_eq_directory)
     {
-        return file.eq_directory.as_ref().map(PathBuf::from);
+        return Some(PathBuf::from(dir));
     }
 
     let discovered = find_eq_directory(None)?;
@@ -481,6 +502,23 @@ mod tests {
         let dir = TempDir::new().unwrap();
         std::fs::write(dir.path().join("eqgame.exe"), b"stub").unwrap();
         assert!(find_eq_directory(Some(dir.path().to_str().unwrap())).is_some());
+    }
+
+    #[test]
+    fn quoted_pasted_path_finds_the_install() {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join("eqgame.exe"), b"stub").unwrap();
+        let plain = dir.path().to_string_lossy();
+        let quoted = format!("  \"{plain}\"  ");
+        assert_eq!(
+            find_eq_directory(Some(&quoted)),
+            Some(dir.path().to_path_buf())
+        );
+        assert_eq!(
+            normalize_eq_directory(&format!("'{plain}'")),
+            Some(plain.into_owned())
+        );
+        assert_eq!(normalize_eq_directory(" \"  \" "), None);
     }
 
     #[test]

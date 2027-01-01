@@ -58,9 +58,11 @@ pub fn parse_proxyconfig_ini(path: &Path) -> Result<ConfigFileV1, ConfigError> {
 
     // rust-ini treats backslashes as escapes; read path fields from the raw text.
     let eq_directory = read_raw_default_value(&text, "eq_directory")
-        .or_else(|| optional_str(default, "eq_directory"));
+        .or_else(|| optional_str(default, "eq_directory"))
+        .and_then(|value| crate::eq_config::normalize_eq_directory(&value));
     let eq_directory_secondary = read_raw_default_value(&text, "eq_secondary_directory")
-        .or_else(|| optional_str(default, "eq_secondary_directory"));
+        .or_else(|| optional_str(default, "eq_secondary_directory"))
+        .and_then(|value| crate::eq_config::normalize_eq_directory(&value));
     let encryption = ini.section(Some("encryption"));
     let dark_mode = get_bool(default, "dark_mode", true);
     let theme_mode = normalize_theme_mode(
@@ -518,6 +520,24 @@ Localhost = testtoken123
             r#"[DEFAULT]
 eq_directory = C:\Program Files (x86)\Sony\EverQuest
 listen_port = 6790
+"#,
+        )
+        .unwrap();
+        let cfg = parse_proxyconfig_ini(&path).unwrap();
+        assert_eq!(
+            cfg.eq_directory.as_deref(),
+            Some(r"C:\Program Files (x86)\Sony\EverQuest")
+        );
+    }
+
+    #[test]
+    fn parses_a_quoted_pasted_eq_directory() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("proxyconfig.ini");
+        std::fs::write(
+            &path,
+            r#"[DEFAULT]
+eq_directory = "C:\Program Files (x86)\Sony\EverQuest"
 "#,
         )
         .unwrap();

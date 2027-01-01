@@ -124,7 +124,11 @@ pub fn run_with_launcher_control(control: Option<std::ffi::OsString>) {
                     if let Some(file) = config {
                         commands::apply_always_on_top(&app_handle, file.always_on_top);
                         if file.launch_startup {
-                            if let Some(ref eq_dir) = file.eq_directory {
+                            if let Some(eq_dir) = file
+                                .eq_directory
+                                .as_deref()
+                                .and_then(proxy_core::normalize_eq_directory)
+                            {
                                 let path = std::path::PathBuf::from(eq_dir);
                                 if let Err(e) =
                                     commands::launch_everquest_at(&path, file.launch_admin)

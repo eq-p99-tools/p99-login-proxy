@@ -32,8 +32,8 @@ pub use config::{
 pub use decision::{CredentialDecision, CredentialRouter};
 pub use eq_config::{
     detect_rustle_ui, discover_and_persist_eq_directory, ensure_eqclient_log_enabled,
-    find_eq_directory, get_client_settings, is_valid_eq_directory, read_eqclient_log_enabled,
-    EqConfigStatus,
+    find_eq_directory, get_client_settings, is_valid_eq_directory, normalize_eq_directory,
+    read_eqclient_log_enabled, EqConfigStatus,
 };
 pub use eqhost::EqHostWriter;
 pub use inventory_parser::{
