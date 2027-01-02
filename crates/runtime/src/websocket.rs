@@ -1308,6 +1308,48 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_repeated_standalone_login_uses_one_sso_request_and_no_extra_ack() {
+        use crate::{LoginProxyEngine, ProxyLocalData, ProxyRuntimeConfig};
+        use protocol::{build_login_combined, combined::split_combined};
+        let peer = "127.0.0.1:4000".parse().unwrap();
+        let server = "127.0.0.1:5998".parse().unwrap();
+        let config = ProxyRuntimeConfig::default();
+        let key = config.des_key_iv;
+        let sso = SsoClient::new(test_client_config(), "fixture".to_owned().into());
+        *sso.cache().try_write().unwrap() =
+            AccountCache::from_full_state(&json!({"account_tree":{"row":{}}}));
+        sso.inner.connected.store(true, Ordering::Relaxed);
+        let mut engine = LoginProxyEngine::with_sso(config, ProxyLocalData::default(), Some(sso));
+        let packet = split_combined(&build_login_combined("row", "proxy", key).unwrap()).remove(1);
+        engine.on_datagram(&protocol::build_session_request(), peer, server);
+        engine.on_datagram(&protocol::build_session_response(), server, server);
+        let mut first = engine.on_datagram(&packet, peer, server);
+        assert!(first.send_upstream.is_empty());
+        let pending = first.sso_pending.take().unwrap();
+        let enc = protocol::encrypt_login_credentials("row", "example", key);
+        engine.complete_sso_auth(pending, Some("row".into()), Some(enc), None, &mut first);
+        let expected =
+            split_combined(&build_login_combined("row", "example", key).unwrap()).remove(1);
+        assert!(first.send_upstream == [expected]);
+        let repeat = engine.on_datagram(&packet, peer, server);
+        assert!(repeat.sso_pending.is_none());
+        assert!(repeat.send_upstream == first.send_upstream);
+        engine.on_datagram(
+            &protocol::build_ack(protocol::get_sequence(&packet, 0)),
+            server,
+            server,
+        );
+        let late = engine.on_datagram(&packet, peer, server);
+        assert!(late.sso_pending.is_none() && late.send_upstream.is_empty());
+        engine.on_datagram(&protocol::build_session_request(), peer, server);
+        engine.on_datagram(&protocol::build_session_response(), server, server);
+        let mut fresh = engine.on_datagram(&packet, peer, server);
+        let pending = fresh.sso_pending.take().unwrap();
+        engine.complete_sso_auth(pending, None, None, Some("Refused".into()), &mut fresh);
+        assert!(fresh.send_upstream == [packet]);
+    }
+
     fn test_client_config() -> SsoClientConfig {
         SsoClientConfig {
             api_url: "http://localhost:5998".into(),

@@ -59,6 +59,32 @@ On macOS, `proxyconfig.ini`, local CSVs, `github_auth.json`, and `proxy.log` liv
 `~/Library/Application Support/P99LoginProxy`. Copy `P99 Login Proxy.app` from the DMG
 into Applications before using in-app updates.
 
+## Open MA Client from the roster
+
+Start the login proxy on loopback and choose your EverQuest folder. Install MA
+Client with EQ Launcher or select its executable there. The roster checks for
+the client when the window regains focus and every five seconds while the
+roster is open. If the client is missing, the rows keep their usual behavior.
+
+When the login hint appears, double-click an account for character selection
+or a character to enter directly. Enter also works. Choose Blue or Green if
+the row has no known world. A successful launch ignores further clicks for
+three seconds.
+
+Each launch opens a new process. Check your existing sessions before starting
+another one. If MA Client exits with an error in the first three seconds, the
+roster shows its last diagnostic, skipping Rust's backtrace hint. The client
+can still write diagnostics after the proxy closes. The temporary file is
+removed automatically when both programs release it. A launch confirmation
+only means the program started. MA Client shows a refused login on its login
+screen. An older client may show the form while connecting.
+
+The proxy uses the existing `--online` option. The child receives the login
+name, the placeholder `proxy`, the local listener, world and optional character
+in its environment. Actual account passwords stay with the proxy or SSO
+backend. The proxy applies its usual account rules to standalone logins
+from the local client as well as combined logins. No backend update is needed.
+
 ## Login notes and popups
 
 SSO accounts and characters can carry notes (for example "kael factioned"). When an

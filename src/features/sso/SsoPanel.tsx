@@ -15,6 +15,7 @@ import { useDesktopClient } from "../../app/AppProviders";
 import { SSO_SUB_TABS, type SsoSubTab } from "../../app/navigation";
 import type { LocalCharacter, LocalCharacterInput } from "../../ipc/schemas";
 import { LocalCharacterDialog } from "./LocalCharacterDialog";
+import { useMaLogin } from "./useMaLogin";
 import {
   flattenLocalCharacters,
   searchLocalCharacters,
@@ -103,6 +104,7 @@ export function SsoPanel() {
   const [deleteAccount, setDeleteAccount] = useState<string | null>(null);
 
   const [accountsStale, setAccountsStale] = useState(false);
+  const login = useMaLogin(client, status?.backend, accountsStale);
 
   const [charDialog, setCharDialog] = useState<"add" | "edit" | null>(null);
   const [editingChar, setEditingChar] = useState<LocalCharacter | null>(null);
@@ -505,6 +507,10 @@ export function SsoPanel() {
     subTab === "tags" ||
     subTab === "local-accounts" ||
     subTab === "local-characters";
+  const supportsLogin = login.available && (
+    subTab === "local-accounts" || subTab === "local-characters" ||
+    (status && !accountsStale && (subTab === "accounts" || subTab === "characters"))
+  );
 
   return (
     <section className="panel sso-panel">
@@ -517,6 +523,7 @@ export function SsoPanel() {
             onClick={() => {
               setSubTab(t.id);
               setSearch("");
+              login.clearError();
             }}
           >
             {t.label}
@@ -552,6 +559,9 @@ export function SsoPanel() {
             columns={characterColumns}
             rows={characters}
             rowKey={(r) => `${r.account}:${r.name}`}
+            onActivate={supportsLogin && status ? (r) => login.activate({
+              kind: "ssoCharacter", backend: status.backend, account: r.account, character: r.name,
+            }) : undefined}
             rowClassName={characterRowClass}
             sortKey={sortKey}
             sortAsc={sortAsc}
@@ -587,6 +597,9 @@ export function SsoPanel() {
             ]}
             rows={accountRows}
             rowKey={(r) => r.name}
+            onActivate={supportsLogin && status ? (r) => login.activate({
+              kind: "ssoAccount", backend: status.backend, account: r.name,
+            }) : undefined}
             sortKey={accountSortKey}
             sortAsc={accountSortAsc}
             onSort={(key) => toggleAccountSort(key as SsoAccountSortKey)}
@@ -675,6 +688,7 @@ export function SsoPanel() {
               rowKey={(r) => r.name}
               selectedKey={selectedLocalAccount}
               onSelect={(key) => setSelectedLocalAccount(key)}
+              onActivate={supportsLogin ? (r) => login.activate({ kind: "localAccount", account: r.name }) : undefined}
               sortKey={localAccountSortKey}
               sortAsc={localAccountSortAsc}
               onSort={(k) => toggleLocalAccountSort(k as LocalAccountSortKey)}
@@ -712,6 +726,9 @@ export function SsoPanel() {
               rowKey={(r) => r.rowKey}
               selectedKey={selectedLocalChar}
               onSelect={(key) => setSelectedLocalChar(key)}
+              onActivate={supportsLogin ? (r) => login.activate({
+                kind: "localCharacter", account: r.account, character: r.name, server: r.server,
+              }) : undefined}
               sortKey={localSortKey}
               sortAsc={localSortAsc}
               onSort={(k) => toggleLocalSort(k as LocalCharacterSortKey)}
@@ -739,6 +756,7 @@ export function SsoPanel() {
           </>
         ) : null}
 
+        {login.error ? <ErrorAlert message={login.error} /> : null}
         {error ? <ErrorAlert message={error} /> : null}
         {!status && !error ? <LoadingState /> : null}
       </div>
@@ -748,10 +766,17 @@ export function SsoPanel() {
           <strong>SSO Accounts:</strong>{" "}
           <FormValue tone={ssoSummary.tone}>{ssoSummary.text}</FormValue>
         </span>
+        {supportsLogin || login.feedback ? (
+          <span className="muted" role="status">
+            {login.feedback ?? "Double-click a row or press Enter to log in with MA Client."}
+          </span>
+        ) : null}
         <Button variant="secondary" busy={busy} onClick={() => void reconnect()}>
           Force Reconnect
         </Button>
       </footer>
+
+      {login.dialog}
 
       <ModalDialog
         title={accountDialog === "add" ? "Add Local Account" : "Edit Local Account"}

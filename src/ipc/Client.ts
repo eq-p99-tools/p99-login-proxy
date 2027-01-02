@@ -3,6 +3,8 @@ import type {
   EqSettingsView,
   LocalCharacterInput,
   LocalDataView,
+  MaLoginTarget,
+  MaWorld,
   ModalEntry,
   LogSnapshot,
   ProxyMode,
@@ -21,6 +23,8 @@ export type {
   LocalCharacter,
   LocalCharacterInput,
   LocalDataView,
+  MaLoginTarget,
+  MaWorld,
   ModalEntry,
   LogLine,
   LogSnapshot,
@@ -76,6 +80,8 @@ export interface DesktopClient {
   saveEqhostContents(contents: string): Promise<EqSettingsView>;
   openEqFolder(): Promise<void>;
   launchEverquest(): Promise<void>;
+  maClientAvailable(): Promise<boolean>;
+  launchMaLogin(target: MaLoginTarget, world?: MaWorld): Promise<void>;
   getChangelog(): Promise<string>;
   fetchGithubChangelog(): Promise<string>;
   getRecentLogs(limit?: number, minLevel?: string): Promise<LogSnapshot>;

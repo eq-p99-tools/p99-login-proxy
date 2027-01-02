@@ -30,6 +30,8 @@ commands.allow = [
   "update_listen_port",
   "get_recent_logs",
   "launch_everquest",
+  "ma_client_available",
+  "launch_ma_login",
   "reset_eqhost_backup",
   "restore_eqhost_backup",
   "save_eqhost_contents",

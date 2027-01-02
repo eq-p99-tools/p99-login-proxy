@@ -10,14 +10,72 @@ use protocol::{
     ProxySessionState, RetryOutcome, SsoRetryNotice, SsoRetryState, TransportOp,
 };
 use proxy_core::decision::{CredentialDecision, CredentialRouter};
-use secrecy::ExposeSecret;
+use secrecy::{ExposeSecret, SecretBox};
 use tracing::{debug, error, info, warn};
 
 use crate::config::{ProxyLocalData, ProxyRuntimeConfig};
 use crate::upstream::is_upstream_peer;
 use crate::websocket::SsoClient;
 
+// The login socket waits for SSO. A reliable retransmission may already be
+// queued when the answer arrives. Re-send only that exact datagram within
+// this session and retire both buffers on ACK. Keep the sequence until close.
+type Datagram = SecretBox<Vec<u8>>;
+
+struct Delivery {
+    peer: SocketAddr,
+    sequence: u16,
+    until: Instant,
+    buffers: Option<(Datagram, Datagram)>,
+}
+
+impl Delivery {
+    fn repeat(
+        &mut self,
+        peer: SocketAddr,
+        packet: &[u8],
+        now: Instant,
+        actions: &mut ProxyActions,
+    ) -> bool {
+        if self.peer != peer
+            || packet.len() < 6
+            || protocol::login::app_opcode(&packet[4..]) != protocol::AppOp::Login as u16
+            || self.sequence != protocol::get_sequence(packet, 0)
+        {
+            return false;
+        }
+        if now >= self.until {
+            self.buffers = None;
+        }
+        if let Some((input, output)) = &self.buffers {
+            if input.expose_secret().as_slice() == packet {
+                actions.send_upstream.push(output.expose_secret().clone());
+            }
+        }
+        true
+    }
+
+    fn observe(&mut self, packet: &[u8], now: Instant) {
+        let acked = |p: &[u8]| {
+            p.len() >= 4
+                && transport_opcode(p) == TransportOp::Ack as u16
+                && protocol::get_sequence(p, 0).wrapping_sub(self.sequence) < 0x8000
+        };
+        if self.until <= now
+            || acked(packet)
+            || (transport_opcode(packet) == TransportOp::Combined as u16
+                && protocol::combined::split_combined(packet)
+                    .iter()
+                    .any(|part| acked(part)))
+        {
+            self.buffers = None;
+        }
+    }
+}
+
 pub struct LoginProxyEngine {
+    delivery: Option<Delivery>,
+    login_peer: Option<SocketAddr>,
     config: ProxyRuntimeConfig,
     local: ProxyLocalData,
     session: ProxySessionState,
@@ -42,6 +100,8 @@ impl LoginProxyEngine {
         sso: Option<SsoClient>,
     ) -> Self {
         Self {
+            delivery: None,
+            login_peer: None,
             config,
             local,
             session: ProxySessionState::default(),
@@ -61,10 +121,12 @@ impl LoginProxyEngine {
     }
 
     pub fn set_local_data(&mut self, local: ProxyLocalData) {
+        self.delivery = None;
         self.local = local;
     }
 
     pub fn set_sso_client(&mut self, sso: Option<SsoClient>) {
+        self.delivery = None;
         self.sso = sso;
         self.auth_in_flight = false;
     }
@@ -102,6 +164,8 @@ impl LoginProxyEngine {
     }
 
     fn session_free(&mut self) {
+        self.delivery = None;
+        self.login_peer = None;
         self.session.reset();
         self.retry.clear();
     }
@@ -127,6 +191,9 @@ impl LoginProxyEngine {
         let now = Instant::now();
         if is_upstream_peer(from, upstream) {
             let packet = self.strip_wire_crc(data);
+            if let Some(delivery) = &mut self.delivery {
+                delivery.observe(packet, now);
+            }
             return self.handle_server_packet(packet, 0, packet.len());
         }
 
@@ -170,7 +237,22 @@ impl LoginProxyEngine {
         } else if opcode == TransportOp::Ack as u16 {
             self.session.adjust_ack(&mut outbound, 0);
         } else if opcode == TransportOp::Packet as u16 {
+            let local_peer = from.ip().is_loopback() && self.login_peer == Some(from);
+            if local_peer
+                && self
+                    .delivery
+                    .as_mut()
+                    .is_some_and(|sent| sent.repeat(from, data, now, &mut actions))
+            {
+                return actions;
+            }
             self.session.adjust_client_packet(&mut outbound, 0);
+            if local_peer {
+                if let Some(login) = protocol::standalone::parse(&outbound, self.config.des_key_iv)
+                {
+                    outbound = self.rewrite_client_login(outbound, &login, &mut actions);
+                }
+            }
         }
 
         self.last_recv = now;
@@ -191,21 +273,23 @@ impl LoginProxyEngine {
     ) {
         self.auth_in_flight = false;
         let username = pending.username.clone();
+        let rejected = error.is_some();
         let mut outbound = pending.packet;
 
         if let Some(detail) = error {
             warn!(username = %username, %detail, "SSO login rejected");
             actions.login_method = Some("sso_rejected".into());
-            actions.send_upstream.push(outbound);
-            return;
-        }
-
-        if let (Some(real_user), Some(enc)) = (real_user, encrypted) {
+        } else if let (Some(real_user), Some(enc)) = (real_user, encrypted) {
             info!(username = %username, rewrite_as = %real_user, "SSO auth rewrite");
             match pending.login.splice_encrypted_credentials(&enc) {
                 Ok(buf) => {
-                    self.retry.arm(pending.original_packet);
-                    outbound = buf;
+                    outbound = protocol::standalone::restore(&outbound, buf);
+                    // A launcher has no typed password to fall back to.
+                    if transport_opcode(&outbound) != TransportOp::Packet as u16
+                        || pending.login.password() != "proxy"
+                    {
+                        self.retry.arm(pending.original_packet.clone());
+                    }
                     actions.login_method = Some("sso".into());
                     actions.login_proxied =
                         Some((username.clone(), real_user.clone(), "sso".into()));
@@ -217,7 +301,22 @@ impl LoginProxyEngine {
             }
         }
 
-        actions.sso_username = Some(username);
+        if transport_opcode(&outbound) == TransportOp::Packet as u16 {
+            if let Some(peer) = self.login_peer {
+                self.delivery = Some(Delivery {
+                    peer,
+                    sequence: protocol::get_sequence(&outbound, 0),
+                    until: Instant::now() + Duration::from_secs(15),
+                    buffers: Some((
+                        SecretBox::new(Box::new(pending.original_packet)),
+                        SecretBox::new(Box::new(outbound.clone())),
+                    )),
+                });
+            }
+        }
+        if !rejected {
+            actions.sso_username = Some(username);
+        }
         actions.send_upstream.push(outbound);
     }
 
@@ -249,7 +348,7 @@ impl LoginProxyEngine {
         info!(
             username = %login.username(),
             proxy_only = self.config.proxy_only,
-            "login combined packet"
+            "login packet"
         );
         match decision {
             CredentialDecision::Passthrough if self.config.proxy_only => {
@@ -290,7 +389,7 @@ impl LoginProxyEngine {
                     password.expose_secret(),
                     self.config.des_key_iv,
                 ) {
-                    Ok(buf) => buf,
+                    Ok(buf) => protocol::standalone::restore(&packet, buf),
                     Err(e) => {
                         warn!("credential rewrite failed: {e}");
                         packet
@@ -342,6 +441,7 @@ impl LoginProxyEngine {
                 info!("session established with login server");
                 self.in_session = true;
                 self.session_free();
+                self.login_peer = self.client;
                 actions.send_client.push(data.to_vec());
             }
             x if x == TransportOp::Combined as u16 => {
@@ -475,6 +575,70 @@ mod tests {
     use protocol::soe::{
         build_disconnect, build_keepalive, build_session_request, build_session_response,
     };
+
+    #[test]
+    fn titanium_keeps_the_ack_and_the_combined_wire_bytes() {
+        use protocol::build_login_combined;
+        let server = "127.0.0.1:5998".parse().unwrap();
+        let peer = "127.0.0.1:4010".parse().unwrap();
+        let config = ProxyRuntimeConfig::default();
+        let key = config.des_key_iv;
+        let mut engine = LoginProxyEngine::new(
+            config,
+            ProxyLocalData::with_account("row", "example", "sample"),
+        );
+        engine.on_datagram(&build_session_request(), peer, server);
+        let mut response = build_session_response();
+        response[10] = 2;
+        engine.on_datagram(&response, server, server);
+        // The ACK in the Titanium fixture acknowledges the server's first packet.
+        let ready = append_crc(&protocol::wrap_app_packet(0, &[1, 0]), 1, 2);
+        engine.on_datagram(&ready, server, server);
+        let wire = |user: &str, word: &str| {
+            append_crc(&build_login_combined(user, word, key).unwrap(), 1, 2)
+        };
+        for (original, expected) in [
+            (wire("unknown", "typed"), wire("unknown", "typed")),
+            (wire("row", "typed"), wire("example", "sample")),
+        ] {
+            let mut actions = engine.on_datagram(&original, peer, server);
+            engine.finalize_actions(&mut actions);
+            assert!(actions.send_upstream == [expected]);
+        }
+    }
+
+    #[test]
+    fn standalone_uses_the_same_local_route_only_for_the_connected_loopback_peer() {
+        use protocol::{build_login_combined, combined::split_combined};
+        let server = "127.0.0.1:5998".parse().unwrap();
+        let config = ProxyRuntimeConfig::default();
+        let key = config.des_key_iv;
+        let local = ProxyLocalData::with_account("row", "fixture", "example");
+        let mut engine = LoginProxyEngine::new(config, local);
+        let login =
+            |name, word| split_combined(&build_login_combined(name, word, key).unwrap()).remove(1);
+        let original = login("row", "typed");
+        for (addr, routed) in [("192.0.2.1:4000", false), ("127.0.0.1:4000", true)] {
+            let peer = addr.parse().unwrap();
+            engine.on_datagram(&build_session_request(), peer, server);
+            engine.on_datagram(&build_session_response(), server, server);
+            let sent = engine.on_datagram(&original, peer, server);
+            let expected = if routed {
+                login("fixture", "example")
+            } else {
+                original.clone()
+            };
+            assert!(sent.send_upstream == [expected]);
+            for other in [
+                login("unknown", "typed"),
+                original[..6].to_vec(),
+                protocol::wrap_app_packet(2, &[4, 0]),
+            ] {
+                let sent = engine.on_datagram(&other, peer, server);
+                assert!(sent.send_upstream == [other]);
+            }
+        }
+    }
 
     #[test]
     fn client_keepalive_forwards_upstream() {

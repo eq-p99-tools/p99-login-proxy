@@ -5,6 +5,7 @@ pub mod events;
 pub mod inventory_watcher;
 pub mod log_store;
 pub mod log_watcher;
+pub mod ma_login;
 pub mod proxy;
 pub mod proxy_stats;
 pub mod secrets;

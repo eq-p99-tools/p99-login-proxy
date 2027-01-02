@@ -1,0 +1,3 @@
+features:
+  - "When the roster finds MA Client through EQ Launcher, double-click a local or SSO account for character selection or a character to enter the world. Pressing **Enter** works too. Choose **Blue** or **Green** if asked. The roster notices installs and removals without a restart."
+  - "If MA Client exits with an error in the first three seconds, the roster shows its last diagnostic. You can close the proxy after entering the world without interrupting the client’s error reporting."
